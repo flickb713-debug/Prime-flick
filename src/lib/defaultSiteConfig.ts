@@ -1,4 +1,4 @@
-import type { SiteConfig } from '../types/guild';
+import type { SiteConfig } from '../types/guild.ts';
 
 export const PRIME_FLICK_GUILD_ID = '3107533949';
 export const PRIME_FLICK_WHATSAPP_URL =

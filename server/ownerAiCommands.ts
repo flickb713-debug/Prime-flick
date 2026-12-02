@@ -4,7 +4,7 @@ import {
   mergeSiteConfig,
   PRIME_FLICK_GUILD_ID,
   PRIME_FLICK_WHATSAPP_URL,
-} from '../src/lib/defaultSiteConfig';
+} from '../src/lib/defaultSiteConfig.ts';
 import type {
   ApplicationHistoryEntry,
   ApplicationStatus,
@@ -16,7 +16,7 @@ import type {
   SiteNavItem,
   SiteThemeConfig,
   SiteVersionSnapshot,
-} from '../src/types/guild';
+} from '../src/types/guild.ts';
 import {
   commitFirestoreWrites,
   encodeFirestoreFields,
@@ -25,7 +25,7 @@ import {
   listFirestoreCollection,
   writeBackendAuditLog,
   type FirestoreCommitWrite,
-} from './firestoreRest';
+} from './firestoreRest.ts';
 
 const OWNER_EMAIL = 'flickblaze7@gmail.com';
 const GROQ_CHAT_MODEL = 'openai/gpt-oss-120b';

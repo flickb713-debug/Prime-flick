@@ -18,7 +18,7 @@ import {
   resolveVerifiedGroqVisionModel,
   validateUploadedImagePayload,
   type OwnerAiProposal,
-} from './server/ownerAiCommands';
+} from './server/ownerAiCommands.ts';
 
 dotenv.config();
 
@@ -147,6 +147,70 @@ function signAnalysisPayload(payload: {
 
 async function startServer() {
   const app = express();
+  app.disable('x-powered-by');
+
+  const isAllowedCorsOrigin = (origin: string, req: Request): boolean => {
+    const cleanOrigin = origin.trim().replace(/\/+$/, '');
+    const staticAllowed = new Set<string>([
+      'https://ais-pre-ta5pvrtyhv27cyjabj7mjg-402179108700.asia-northeast1.run.app',
+      'https://prime-flick-47b80.web.app',
+      'https://prime-flick-47b80.firebaseapp.com',
+      'https://flickb713-debug.github.io',
+    ]);
+    const configuredAppUrl = process.env.APP_URL?.trim().replace(/\/+$/, '');
+    if (configuredAppUrl) {
+      staticAllowed.add(configuredAppUrl);
+    }
+    if (staticAllowed.has(cleanOrigin)) {
+      return true;
+    }
+
+    const forwardedHost = String(req.headers['x-forwarded-host'] || '').split(',')[0].trim();
+    const directHost = String(req.headers.host || '').trim();
+    const candidateHosts = [forwardedHost, directHost].filter(Boolean);
+    for (const h of candidateHosts) {
+      if (cleanOrigin === `https://${h}` || cleanOrigin === `http://${h}`) {
+        return true;
+      }
+    }
+
+    if (process.env.NODE_ENV !== 'production') {
+      if (cleanOrigin === `http://localhost:${PORT}` || cleanOrigin === `http://127.0.0.1:${PORT}`) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+
+    const origin = req.headers.origin;
+    if (typeof origin === 'string' && origin.trim()) {
+      res.setHeader('Vary', 'Origin');
+      if (isAllowedCorsOrigin(origin, req)) {
+        res.setHeader('Access-Control-Allow-Origin', origin.trim().replace(/\/+$/, ''));
+        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+        if (req.method === 'OPTIONS') {
+          res.status(204).end();
+          return;
+        }
+      } else if (req.method === 'OPTIONS' || req.path.startsWith('/api/')) {
+        res.status(403).json({
+          success: false,
+          error: 'Cross-origin request blocked by CORS policy.',
+        });
+        return;
+      }
+    } else if (req.method === 'OPTIONS' && req.path.startsWith('/api/')) {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
   app.use(express.json({ limit: '10mb' }));
   app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
     if (
@@ -716,6 +780,13 @@ async function startServer() {
     }
   });
 
+  app.all('/api/*', (_req: Request, res: Response) => {
+    res.status(404).json({
+      success: false,
+      error: 'API endpoint not found.',
+    });
+  });
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -725,9 +796,14 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');
-    app.use(express.static(distPath));
+    const indexHtmlPath = path.join(distPath, 'index.html');
+    app.use(express.static(distPath, { index: 'index.html' }));
     app.get('*', (_req: Request, res: Response) => {
-      res.sendFile(path.join(distPath, 'index.html'));
+      if (!fs.existsSync(indexHtmlPath)) {
+        res.status(503).send('Production build missing. Run npm run build before starting server.');
+        return;
+      }
+      res.sendFile(indexHtmlPath);
     });
   }
 
