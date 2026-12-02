@@ -1,28 +1,75 @@
-import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  getRedirectResult,
+  onAuthStateChanged,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut,
+  type User,
+} from 'firebase/auth';
 import { auth, googleProvider, testFirestoreConnection } from '../lib/firebase';
 import { DEFAULT_SITE_CONFIG } from '../lib/defaultSiteConfig';
 import {
   DEFAULT_GUILD_SETTINGS,
+  ensureOwnerBootstrapData,
   isUserOwner,
   subscribeActivityLogs,
+  subscribeAllUsers,
   subscribeGuildMemberRequests,
   subscribeGuildMembers,
   subscribeGuildSettings,
+  subscribeMyMemberRequests,
+  subscribeMyUserProfile,
   subscribeOwnerChat,
+  subscribeRbacRoles,
   subscribeSiteConfig,
+  syncUserProfileOnSignIn,
 } from '../lib/guildService';
+import { EMPTY_PERMISSIONS, resolveEffectiveAccess } from '../lib/rbac';
 import type {
   ActivityLogEntry,
+  AppUserProfile,
   GuildMember,
   GuildMemberRequest,
   GuildSettings,
   NavPage,
   OwnerChatMessage,
+  RbacRoleDefinition,
+  RolePermissionSet,
   SiteConfig,
+  StaffRole,
 } from '../types/guild';
 
 export type ThemeMode = 'dark' | 'light';
+
+function formatAuthErrorMessage(error: unknown): string {
+  const code =
+    error && typeof error === 'object' && 'code' in error
+      ? String((error as { code?: string }).code)
+      : '';
+  const rawMsg = error instanceof Error ? error.message : String(error);
+
+  if (code === 'auth/unauthorized-domain') {
+    const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+    return `Domain "${host}" is not authorized in Firebase Authentication. Add it in Firebase Console -> Authentication -> Settings -> Authorized domains.`;
+  }
+  if (code === 'auth/operation-not-allowed') {
+    return 'Google Sign-In provider is disabled in Firebase Console -> Authentication -> Sign-in method. Please enable Google Sign-In.';
+  }
+  if (code === 'auth/popup-blocked') {
+    return 'Google sign-in popup was blocked by your browser. Please allow popups for this site and try again.';
+  }
+  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+    return 'Google sign-in popup was closed before completing authentication.';
+  }
+  if (code === 'auth/network-request-failed') {
+    return 'Network error while connecting to Google Authentication. Check your internet connection and retry.';
+  }
+  if (code === 'auth/account-exists-with-different-credential') {
+    return 'An account already exists with this email under another sign-in provider.';
+  }
+  return rawMsg || 'Google sign-in failed.';
+}
 
 interface GuildContextValue {
   theme: ThemeMode;
@@ -47,7 +94,16 @@ interface GuildContextValue {
 
   user: User | null;
   authReady: boolean;
+  signingIn: boolean;
   isOwner: boolean;
+  staffRole: StaffRole;
+  roleLabel: string;
+  permissions: RolePermissionSet;
+  hasPanelAccess: boolean;
+  userProfile: AppUserProfile | null;
+  rbacRoles: RbacRoleDefinition[];
+  allUsers: AppUserProfile[];
+  myMemberRequests: GuildMemberRequest[];
   authError: string | null;
   signInGoogle: () => Promise<void>;
   signOutUser: () => Promise<void>;
@@ -90,8 +146,14 @@ export function GuildProvider({ children }: { children: React.ReactNode }) {
 
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [signingIn, setSigningIn] = useState(false);
   const [isOwner, setIsOwner] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+
+  const [userProfile, setUserProfile] = useState<AppUserProfile | null>(null);
+  const [rbacRoles, setRbacRoles] = useState<RbacRoleDefinition[]>([]);
+  const [allUsers, setAllUsers] = useState<AppUserProfile[]>([]);
+  const [myMemberRequests, setMyMemberRequests] = useState<GuildMemberRequest[]>([]);
 
   const [firestoreConnected, setFirestoreConnected] = useState<boolean | null>(null);
   const [firestoreError, setFirestoreError] = useState<string | null>(null);
@@ -107,6 +169,7 @@ export function GuildProvider({ children }: { children: React.ReactNode }) {
   const [activityLogs, setActivityLogs] = useState<ActivityLogEntry[]>([]);
 
   const promptedUidRef = useRef<string | null>(null);
+  const bootstrappedUidRef = useRef<string | null>(null);
   const lastDefaultModeRef = useRef<'dark' | 'light' | null>(null);
 
   // Sync theme mode & siteConfig CSS variables / fonts / SEO metadata
@@ -156,32 +219,114 @@ export function GuildProvider({ children }: { children: React.ReactNode }) {
   const openDiscordModal = () => setDiscordModalOpen(true);
   const closeDiscordModal = () => setDiscordModalOpen(false);
 
-  // Firebase Auth listener
+  // Firebase Auth listener + Redirect Result handler
   useEffect(() => {
+    let active = true;
+
+    getRedirectResult(auth).catch((err) => {
+      if (!active) return;
+      const code =
+        err && typeof err === 'object' && 'code' in err ? String((err as { code?: string }).code) : '';
+      if (code && code !== 'auth/no-current-user') {
+        setAuthError(formatAuthErrorMessage(err));
+      }
+    });
+
     const unsub = onAuthStateChanged(auth, (nextUser) => {
+      if (!active) return;
       setUser(nextUser);
       const ownerFlag = isUserOwner(nextUser);
       setIsOwner(ownerFlag);
+
       if (!nextUser) {
         promptedUidRef.current = null;
+        bootstrappedUidRef.current = null;
         setOnboardingModalOpen(false);
+        setUserProfile(null);
+        setRbacRoles([]);
+        setAllUsers([]);
+        setMyMemberRequests([]);
+        setAuthReady(true);
+        return;
+      }
+
+      if (nextUser.emailVerified) {
+        void syncUserProfileOnSignIn(nextUser).then(() => {
+          if (ownerFlag && bootstrappedUidRef.current !== nextUser.uid) {
+            bootstrappedUidRef.current = nextUser.uid;
+            void ensureOwnerBootstrapData();
+          }
+        });
       }
       setAuthReady(true);
     });
-    return () => unsub();
+
+    return () => {
+      active = false;
+      unsub();
+    };
   }, []);
 
-  // Automatically show Google Sign-Up onboarding once per session for non-owner users not yet registered in roster
+  // Subscribe to signed-in user's own profile & personal application requests
   useEffect(() => {
-    if (!authReady || !membersLoaded || !user || isOwner) return;
+    if (!authReady || !user || !user.emailVerified) {
+      setUserProfile(null);
+      setMyMemberRequests([]);
+      return;
+    }
+
+    const unsubProfile = subscribeMyUserProfile(
+      user.uid,
+      (prof) => {
+        setUserProfile(prof);
+        if (prof?.disabled && !isUserOwner(user)) {
+          setAuthError('Your account access has been disabled by the Guild Owner.');
+        }
+      },
+      (err) => {
+        console.warn('User profile subscription notice:', err.message);
+      }
+    );
+
+    const unsubMyRequests = subscribeMyMemberRequests(
+      user.uid,
+      (reqs) => setMyMemberRequests(reqs),
+      (err) => {
+        console.warn('My requests subscription notice:', err.message);
+      }
+    );
+
+    return () => {
+      unsubProfile();
+      unsubMyRequests();
+    };
+  }, [authReady, user]);
+
+  // Compute effective RBAC permissions
+  const effectiveAccess = useMemo(() => {
+    return resolveEffectiveAccess({
+      isVerifiedOwner: isOwner,
+      userVerified: Boolean(user?.emailVerified),
+      profile: userProfile,
+      roles: rbacRoles,
+    });
+  }, [isOwner, user?.emailVerified, userProfile, rbacRoles]);
+
+  const permissions: RolePermissionSet = effectiveAccess.permissions;
+  const hasPanelAccess = Boolean(user?.emailVerified) && (isOwner || permissions.accessPanel);
+
+  // Automatically show onboarding once per session for verified non-staff / non-owner users not yet in roster
+  useEffect(() => {
+    if (!authReady || !membersLoaded || !user || !user.emailVerified || isOwner) return;
+    if (effectiveAccess.disabled) return;
     if (promptedUidRef.current === user.uid) return;
 
     const alreadyMember = members.some((m) => m.userUid && m.userUid === user.uid);
     promptedUidRef.current = user.uid;
-    if (!alreadyMember) {
+    if (!alreadyMember && effectiveAccess.staffRole === 'member') {
       setOnboardingModalOpen(true);
     }
-  }, [authReady, membersLoaded, user, isOwner, members]);
+  }, [authReady, membersLoaded, user, isOwner, members, effectiveAccess.staffRole, effectiveAccess.disabled]);
 
   // Public listeners: guild settings, live website config & approved members
   useEffect(() => {
@@ -257,57 +402,103 @@ export function GuildProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  // Owner-only listeners: guild member requests, owner chat & activity logs
+  // Role-gated listeners: requests, chat, audit logs, RBAC roles, users directory
   useEffect(() => {
-    if (!authReady || !user || !auth.currentUser || !isOwner) {
+    if (!authReady || !user || !auth.currentUser || !hasPanelAccess) {
       setOwnerPermissionError(null);
       setGuildMemberRequests([]);
       setOwnerChatMessages([]);
       setActivityLogs([]);
+      setRbacRoles([]);
+      setAllUsers([]);
       return;
     }
 
     setOwnerPermissionError(null);
+    const unsubs: Array<() => void> = [];
 
     const handleErr = (err: Error) => {
-      console.warn('Owner subscription notice:', err.message);
+      console.warn('Staff/Owner subscription notice:', err.message);
       setOwnerPermissionError(
         err.message.includes('PERMISSION_DENIED') || err.message.includes('insufficient permissions')
-          ? 'Firestore denied owner access (PERMISSION_DENIED). Confirm you are signed in with flickblaze7@gmail.com and refresh your session.'
+          ? 'Firestore denied access to one or more restricted resources. Verify your role permissions and refresh your session.'
           : err.message
       );
     };
 
-    const unsubRequests = subscribeGuildMemberRequests(
-      (list) => setGuildMemberRequests(list),
-      handleErr
+    unsubs.push(
+      subscribeRbacRoles(
+        (list) => setRbacRoles(list),
+        (err) => console.warn('RBAC roles notice:', err.message)
+      )
     );
 
-    const unsubChat = subscribeOwnerChat(
-      (list) => setOwnerChatMessages(list),
-      handleErr
-    );
+    if (isOwner || permissions.reviewApplications) {
+      unsubs.push(
+        subscribeGuildMemberRequests((list) => setGuildMemberRequests(list), handleErr)
+      );
+    } else {
+      setGuildMemberRequests([]);
+    }
 
-    const unsubLogs = subscribeActivityLogs(
-      (list) => setActivityLogs(list),
-      handleErr
-    );
+    if (isOwner) {
+      unsubs.push(subscribeOwnerChat((list) => setOwnerChatMessages(list), handleErr));
+    } else {
+      setOwnerChatMessages([]);
+    }
+
+    if (isOwner || permissions.viewHealth) {
+      unsubs.push(subscribeActivityLogs((list) => setActivityLogs(list), handleErr));
+    } else {
+      setActivityLogs([]);
+    }
+
+    if (isOwner || permissions.manageUsers) {
+      unsubs.push(subscribeAllUsers((list) => setAllUsers(list), handleErr));
+    } else {
+      setAllUsers([]);
+    }
 
     return () => {
-      unsubRequests();
-      unsubChat();
-      unsubLogs();
+      unsubs.forEach((fn) => fn());
     };
-  }, [authReady, user, isOwner]);
+  }, [
+    authReady,
+    user,
+    hasPanelAccess,
+    isOwner,
+    permissions.reviewApplications,
+    permissions.viewHealth,
+    permissions.manageUsers,
+  ]);
 
   const signInGoogle = async () => {
     setAuthError(null);
+    setSigningIn(true);
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (error) {
-      const message =
-        error instanceof Error ? error.message : 'Google sign-in was cancelled or failed.';
-      setAuthError(message);
+      const code =
+        error && typeof error === 'object' && 'code' in error
+          ? String((error as { code?: string }).code)
+          : '';
+      const insideIframe = typeof window !== 'undefined' && window.self !== window.top;
+
+      if (
+        !insideIframe &&
+        (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment')
+      ) {
+        try {
+          await signInWithRedirect(auth, googleProvider);
+          return;
+        } catch (redirErr) {
+          setAuthError(formatAuthErrorMessage(redirErr));
+          return;
+        }
+      }
+      setAuthError(formatAuthErrorMessage(error));
+    } finally {
+      setSigningIn(false);
     }
   };
 
@@ -317,7 +508,11 @@ export function GuildProvider({ children }: { children: React.ReactNode }) {
     setSignOutConfirmOpen(false);
     await signOut(auth);
     setIsOwner(false);
+    setUserProfile(null);
+    setRbacRoles([]);
+    setAllUsers([]);
     setGuildMemberRequests([]);
+    setMyMemberRequests([]);
     setOwnerChatMessages([]);
     setActivityLogs([]);
     if (activePage === 'admin') {
@@ -362,7 +557,16 @@ export function GuildProvider({ children }: { children: React.ReactNode }) {
         cancelSignOut,
         user,
         authReady,
+        signingIn,
         isOwner,
+        staffRole: effectiveAccess.staffRole,
+        roleLabel: effectiveAccess.roleLabel,
+        permissions: isOwner ? { ...EMPTY_PERMISSIONS, ...permissions } : permissions,
+        hasPanelAccess,
+        userProfile,
+        rbacRoles,
+        allUsers,
+        myMemberRequests,
         authError,
         signInGoogle,
         signOutUser,

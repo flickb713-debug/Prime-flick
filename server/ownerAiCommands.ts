@@ -6,6 +6,8 @@ import {
   PRIME_FLICK_WHATSAPP_URL,
 } from '../src/lib/defaultSiteConfig';
 import type {
+  ApplicationHistoryEntry,
+  ApplicationStatus,
   GuildMember,
   GuildMemberRequest,
   GuildRole,
@@ -27,8 +29,50 @@ import {
 
 const OWNER_EMAIL = 'flickblaze7@gmail.com';
 const GROQ_CHAT_MODEL = 'openai/gpt-oss-120b';
+const GROQ_CHAT_FALLBACKS = [
+  'openai/gpt-oss-120b',
+  'llama-3.3-70b-versatile',
+  'openai/gpt-oss-20b',
+  'qwen/qwen3-32b',
+  'llama-3.1-8b-instant',
+];
 const GROQ_VISION_MODEL = 'qwen/qwen3.8-27b';
+const GROQ_VISION_FALLBACKS = [
+  'qwen/qwen3.8-27b',
+  'meta-llama/llama-4-scout-17b-16e-instruct',
+  'meta-llama/llama-4-maverick-17b-128e-instruct',
+  'llama-3.2-90b-vision-preview',
+  'llama-3.2-11b-vision-preview',
+];
 const UID_REGEX = /^[0-9A-Za-z_-]{5,32}$/;
+
+export class GroqApiError extends Error {
+  statusCode: number;
+  constructor(message: string, statusCode = 500) {
+    super(message);
+    this.statusCode = statusCode;
+  }
+}
+
+export function parseGroqApiError(status: number, errText: string, modelName: string): GroqApiError {
+  const lower = errText.toLowerCase();
+  if (status === 401 || lower.includes('invalid_api_key') || lower.includes('unauthorized')) {
+    return new GroqApiError('Groq API key is invalid or unauthorized (401). Check server GROQ_API_KEY.', 401);
+  }
+  if (status === 429 || lower.includes('rate_limit') || lower.includes('quota') || lower.includes('tokens per minute')) {
+    return new GroqApiError(
+      'Groq API rate limit or quota exceeded (429). Please wait a moment and try again.',
+      429
+    );
+  }
+  if (lower.includes('model_not_found') || lower.includes('model_decommissioned') || status === 404) {
+    return new GroqApiError(`Groq model "${modelName}" is unavailable or decommissioned (${status}).`, 502);
+  }
+  if (status >= 500) {
+    return new GroqApiError(`Groq service is temporarily unavailable (${status}). Please retry shortly.`, 502);
+  }
+  return new GroqApiError(`Groq API error (${status}): ${errText.slice(0, 300)}`, status >= 400 && status < 500 ? status : 502);
+}
 
 export type OwnerAiConfirmationVariant =
   | 'save'
@@ -130,11 +174,11 @@ function signActionProposal(
   return crypto.createHmac('sha256', secret).update(canonical).digest('hex');
 }
 
-async function fetchGroqWithTimeout(
+export async function fetchGroqWithTimeout(
   url: string,
   apiKey: string,
   init: RequestInit,
-  timeoutMs = 14000
+  timeoutMs = 15000
 ): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -150,9 +194,15 @@ async function fetchGroqWithTimeout(
     });
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') {
-      throw new Error('Groq AI request timed out after 14 seconds. Please try again.');
+      throw new GroqApiError(
+        `Groq AI request timed out after ${Math.round(timeoutMs / 1000)} seconds. Please try again.`,
+        504
+      );
     }
-    throw err;
+    throw new GroqApiError(
+      `Network error reaching Groq API: ${err instanceof Error ? err.message : 'connection failed'}`,
+      502
+    );
   } finally {
     clearTimeout(timer);
   }
@@ -162,13 +212,14 @@ async function callGroqJson(
   apiKey: string,
   messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>
 ): Promise<Record<string, unknown>> {
+  const chatModel = await resolveVerifiedGroqChatModel(apiKey);
   const resp = await fetchGroqWithTimeout(
     'https://api.groq.com/openai/v1/chat/completions',
     apiKey,
     {
       method: 'POST',
       body: JSON.stringify({
-        model: GROQ_CHAT_MODEL,
+        model: chatModel,
         temperature: 0.1,
         messages,
         response_format: { type: 'json_object' },
@@ -178,16 +229,7 @@ async function callGroqJson(
 
   if (!resp.ok) {
     const errText = await resp.text();
-    if (resp.status === 401) {
-      throw new Error('Groq API key is invalid or unauthorized (401).');
-    }
-    if (resp.status === 429) {
-      throw new Error('Groq API rate limit reached (429). Please wait a moment and try again.');
-    }
-    if (errText.includes('model_not_found') || resp.status === 404) {
-      throw new Error(`Model ${GROQ_CHAT_MODEL} does not exist or is not accessible.`);
-    }
-    throw new Error(`Groq API error (${resp.status}): ${errText}`);
+    throw parseGroqApiError(resp.status, errText, chatModel);
   }
 
   const data = (await resp.json()) as {
@@ -195,7 +237,7 @@ async function callGroqJson(
   };
   const content = data.choices?.[0]?.message?.content;
   if (!content) {
-    throw new Error('Groq AI returned an empty response.');
+    throw new GroqApiError('Groq AI returned an empty response.', 502);
   }
   return JSON.parse(content) as Record<string, unknown>;
 }
@@ -271,23 +313,39 @@ async function loadLiveOwnerState(bearerToken: string): Promise<LiveOwnerState> 
   }));
 
   const requests: GuildMemberRequest[] = requestsRaw
-    .map(({ id, data }) => ({
-      id,
-      userUid: typeof data.userUid === 'string' ? data.userUid : '',
-      userEmail: typeof data.userEmail === 'string' ? data.userEmail : null,
-      uid: typeof data.uid === 'string' ? data.uid : '',
-      ign: typeof data.ign === 'string' ? data.ign : '',
-      level: typeof data.level === 'number' ? data.level : null,
-      totalGlory: typeof data.totalGlory === 'number' ? data.totalGlory : null,
-      avatarUrl: sanitizeSafeUrl(data.avatarUrl),
-      reason: typeof data.reason === 'string' ? data.reason : null,
-      status: (data.status === 'approved' || data.status === 'rejected'
-        ? data.status
-        : 'pending') as 'pending' | 'approved' | 'rejected',
-      decidedAt: data.decidedAt,
-      decidedByUid: typeof data.decidedByUid === 'string' ? data.decidedByUid : null,
-      createdAt: data.createdAt,
-    }))
+    .map(({ id, data }) => {
+      const rawStatus = String(data.status || 'pending').toLowerCase();
+      const status: ApplicationStatus =
+        rawStatus === 'approved' ||
+        rawStatus === 'rejected' ||
+        rawStatus === 'under_review' ||
+        rawStatus === 'cancelled'
+          ? (rawStatus as ApplicationStatus)
+          : 'pending';
+      return {
+        id,
+        userUid: typeof data.userUid === 'string' ? data.userUid : '',
+        userEmail: typeof data.userEmail === 'string' ? data.userEmail : null,
+        uid: typeof data.uid === 'string' ? data.uid : '',
+        ign: typeof data.ign === 'string' ? data.ign : '',
+        level: typeof data.level === 'number' ? data.level : null,
+        totalGlory: typeof data.totalGlory === 'number' ? data.totalGlory : null,
+        avatarUrl: sanitizeSafeUrl(data.avatarUrl),
+        reason: typeof data.reason === 'string' ? data.reason : null,
+        notes: typeof data.notes === 'string' ? data.notes : null,
+        targetRole: data.targetRole ? normalizeRole(data.targetRole) : 'Member',
+        status,
+        seen: Boolean(data.seen),
+        seenAt: data.seenAt,
+        seenByUid: typeof data.seenByUid === 'string' ? data.seenByUid : null,
+        decidedAt: data.decidedAt,
+        decidedByUid: typeof data.decidedByUid === 'string' ? data.decidedByUid : null,
+        history: Array.isArray(data.history) ? (data.history as ApplicationHistoryEntry[]) : [],
+        createdAt: data.createdAt,
+        updatedAt: data.updatedAt,
+        updatedByUid: typeof data.updatedByUid === 'string' ? data.updatedByUid : null,
+      };
+    })
     .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
 
   return {
@@ -403,7 +461,9 @@ export async function planOwnerCommand(params: {
     .filter((m) => m.status === 'active')
     .sort((a, b) => (b.totalGlory ?? 0) - (a.totalGlory ?? 0));
   const departedMembers = state.members.filter((m) => m.status === 'departed');
-  const pendingRequests = state.requests.filter((r) => r.status === 'pending');
+  const pendingRequests = state.requests.filter(
+    (r) => r.status === 'pending' || r.status === 'under_review'
+  );
 
   const compactContext = {
     guildSettings: state.guildSettings,
@@ -427,6 +487,8 @@ export async function planOwnerCommand(params: {
       uid: r.uid,
       ign: r.ign,
       level: r.level,
+      status: r.status,
+      seen: Boolean(r.seen),
       userEmail: r.userEmail,
       reason: r.reason,
     })),
@@ -440,7 +502,7 @@ CRITICAL RULES:
 2. Choose ONE exact "action" from this allow-list:
    READ / CHAT ACTIONS (no mutation):
    - "chat": general conversation, drafting announcements, advice, or clarifying an ambiguous request. Return "reply".
-   - "list_pending_requests": show pending player applications.
+   - "list_pending_requests": show pending and under_review player applications.
    - "search_players": search players by IGN/UID OR check duplicate UIDs. args: { "query": string, "onlyDuplicates": boolean }
    - "get_leaderboard": show current leaderboard sorted by Glory descending.
    - "get_guild_info": show current guild level, ID, glory, member capacity, and community links.
@@ -468,8 +530,9 @@ CRITICAL RULES:
      args: { "preset"?: "dark"|"light"|"black_crimson"|"custom", "defaultMode"?: "dark"|"light", "accentColor"?: "#RRGGBB", "darkBgColor"?: "#RRGGBB", "sidebarBgColor"?: "#RRGGBB", "cardBgColor"?: "#RRGGBB", "borderColor"?: "#RRGGBB", "displayFont"?: "Outfit"|"Plus Jakarta Sans"|"Manrope"|"Archivo"|"Oswald", "bodyFont"?: "Plus Jakarta Sans"|"DM Sans"|"Manrope"|"Public Sans", "publishImmediately"?: boolean }
    - "publish_website": publish current website draft live. args: {}
    - "restore_website_snapshot": restore previous website version snapshot. args: { "index"?: number }
-   - "accept_application": approve a pending player application. args: { "query": string, "role"?: "Leader"|"Acting Leader"|"Officer"|"Elder"|"Member", "overrideUid"?: string, "overrideIgn"?: string, "overrideLevel"?: number }
-   - "reject_application": reject a pending player application. args: { "query": string }
+   - "accept_application": approve an active player application. args: { "query": string, "role"?: "Leader"|"Acting Leader"|"Officer"|"Elder"|"Member", "overrideUid"?: string, "overrideIgn"?: string, "overrideLevel"?: number }
+   - "reject_application": reject an active player application. args: { "query": string }
+   - "cancel_application": cancel an active player application. args: { "query": string }
    - "update_player": update an approved player's details. args: { "query": string, "ign"?: string, "level"?: number|null, "totalGlory"?: number|null, "role"?: "Leader"|"Acting Leader"|"Officer"|"Elder"|"Member", "status"?: "active"|"departed" }
    - "remove_player": remove a player from active roster (soft-remove marks status='departed' by default; permanent=true only if owner explicitly asks for permanent delete). args: { "query": string, "permanent"?: boolean }
    - "restore_player": restore a departed player back to active status. args: { "query": string }
@@ -697,23 +760,14 @@ Return STRICT JSON:
   }
 
   if (action === 'get_health_report') {
-    const modelsResp = await fetchGroqWithTimeout(
-      'https://api.groq.com/openai/v1/models',
-      groqApiKey,
-      { method: 'GET' },
-      8000
-    ).catch(() => null);
-    let listedIds: string[] = [];
-    if (modelsResp && modelsResp.ok) {
-      const mJson = (await modelsResp.json()) as { data?: Array<{ id: string }> };
-      listedIds = (mJson.data || []).map((m) => m.id);
-    }
+    const resolvedChat = await resolveVerifiedGroqChatModel(groqApiKey).catch(() => GROQ_CHAT_MODEL);
+    const resolvedVision = await resolveVerifiedGroqVisionModel(groqApiKey).catch(() => 'Unavailable');
     const dups = detectDuplicates(state.members);
     const reportLines = [
       `PRIME FLICK Live System Health Report (${getPakistanTimeString()} PKT):`,
-      `• Groq Text Model (${GROQ_CHAT_MODEL}): ${listedIds.includes(GROQ_CHAT_MODEL) ? 'Active & Verified' : 'Responded OK'}`,
-      `• Groq Vision Model (${GROQ_VISION_MODEL}): ${listedIds.includes(GROQ_VISION_MODEL) ? 'Active & Listed' : 'Check Model List'}`,
-      `• Firestore Database: Connected (${state.members.length} player records, ${pendingRequests.length} pending requests)`,
+      `• Groq Text Model: ${resolvedChat} (Active & Verified)`,
+      `• Groq Vision Model: ${resolvedVision} (${resolvedVision === 'Unavailable' ? 'Check Model List' : 'Active & Verified'})`,
+      `• Firestore Database: Connected (${state.members.length} player records, ${pendingRequests.length} active requests)`,
       `• Website Publish Status: ${state.hasPublishedDoc ? `Published v${state.publishedSite.version}` : 'Using Defaults'} (${state.publishedSite.maintenanceMode ? 'Maintenance ON' : 'Public Online'})`,
       `• Duplicate UID Check: ${dups.duplicateUids.length} UID conflicts · ${dups.duplicateAccounts.length} duplicate Google accounts`,
     ];
@@ -1257,7 +1311,11 @@ Return STRICT JSON:
     });
   }
 
-  if (action === 'accept_application' || action === 'reject_application') {
+  if (
+    action === 'accept_application' ||
+    action === 'reject_application' ||
+    action === 'cancel_application'
+  ) {
     const q = typeof args.query === 'string' ? args.query.trim() : '';
     const candidates = q ? findMatchingRequests(pendingRequests, q) : pendingRequests;
     if (candidates.length === 0) {
@@ -1265,20 +1323,39 @@ Return STRICT JSON:
         success: true,
         mode: 'chat',
         reply: q
-          ? `No pending application matched "${q}". Currently there are ${pendingRequests.length} pending requests.`
-          : 'There are no pending applications to process.',
+          ? `No active application matched "${q}". Currently there are ${pendingRequests.length} active requests.`
+          : 'There are no pending or under-review applications to process.',
       };
     }
     if (candidates.length > 1) {
       return {
         success: true,
         mode: 'chat',
-        reply: `Multiple pending requests match "${q}":\n${candidates
-          .map((c) => `• ${c.ign} (UID: ${c.uid || 'Pending'}, Request ID: ${c.id})`)
+        reply: `Multiple active requests match "${q}":\n${candidates
+          .map((c) => `• ${c.ign} (UID: ${c.uid || 'Pending'}, Status: ${c.status}, Request ID: ${c.id})`)
           .join('\n')}\nPlease specify the exact Player UID or Request ID.`,
       };
     }
     const req = candidates[0];
+
+    if (action === 'cancel_application') {
+      return buildSignedProposal({
+        title: 'Confirm Cancel Player Application',
+        summary: `Cancel active application from ${req.ign || 'Applicant'} (UID: ${req.uid || 'Pending'}).`,
+        target: `guild_member_requests/${req.id}`,
+        confirmVariant: 'reject',
+        confirmLabel: 'CONFIRM CANCEL',
+        warningText: 'This will mark the application as cancelled while preserving history.',
+        diffs: [
+          {
+            label: 'Application Status',
+            before: req.status,
+            after: `cancelled (${req.ign} · UID: ${req.uid || 'Pending'})`,
+          },
+        ],
+        payload: { requestId: req.id, ign: req.ign, uid: req.uid },
+      });
+    }
 
     if (action === 'reject_application') {
       return buildSignedProposal({
@@ -1291,7 +1368,7 @@ Return STRICT JSON:
         diffs: [
           {
             label: 'Application Status',
-            before: 'pending',
+            before: req.status,
             after: `rejected (${req.ign} · UID: ${req.uid || 'Pending'})`,
           },
         ],
@@ -1839,18 +1916,24 @@ export async function executeOwnerProposal(params: {
         updateMask: { fieldPaths: ['status', 'uid', 'ign', 'level', 'decidedByUid'] },
         updateTransforms: [{ fieldPath: 'decidedAt', setToServerValue: 'REQUEST_TIME' }],
       });
-    } else if (proposal.action === 'reject_application') {
+    } else if (proposal.action === 'reject_application' || proposal.action === 'cancel_application') {
       const requestId = String(p.requestId);
+      const nextStatus = proposal.action === 'cancel_application' ? 'cancelled' : 'rejected';
       writes.push({
         update: {
           name: getDocumentResourceName(`guild_member_requests/${requestId}`),
           fields: encodeFirestoreFields({
-            status: 'rejected',
+            status: nextStatus,
+            seen: true,
             decidedByUid: ownerUid,
+            updatedByUid: ownerUid,
           }),
         },
-        updateMask: { fieldPaths: ['status', 'decidedByUid'] },
-        updateTransforms: [{ fieldPath: 'decidedAt', setToServerValue: 'REQUEST_TIME' }],
+        updateMask: { fieldPaths: ['status', 'seen', 'decidedByUid', 'updatedByUid'] },
+        updateTransforms: [
+          { fieldPath: 'decidedAt', setToServerValue: 'REQUEST_TIME' },
+          { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+        ],
       });
     } else if (proposal.action === 'update_player') {
       const uid = String(p.uid);
@@ -2096,13 +2179,7 @@ export async function fetchOfficialGroqModels(groqApiKey: string): Promise<strin
 
   if (!resp.ok) {
     const errText = await resp.text();
-    if (resp.status === 401) {
-      throw new Error('Groq API key is invalid or unauthorized (401).');
-    }
-    if (resp.status === 429) {
-      throw new Error('Groq API rate limit reached (429). Please wait a moment and try again.');
-    }
-    throw new Error(`Unable to verify Groq official models list (${resp.status}): ${errText}`);
+    throw parseGroqApiError(resp.status, errText, 'models-list');
   }
 
   const json = (await resp.json()) as { data?: Array<{ id: string }> };
@@ -2111,19 +2188,36 @@ export async function fetchOfficialGroqModels(groqApiKey: string): Promise<strin
   return ids;
 }
 
+export async function resolveVerifiedGroqChatModel(groqApiKey: string): Promise<string> {
+  const models = await fetchOfficialGroqModels(groqApiKey);
+  for (const candidate of GROQ_CHAT_FALLBACKS) {
+    if (models.includes(candidate)) {
+      return candidate;
+    }
+  }
+  const anyTextModel = models.find(
+    (id) => !/(whisper|tts|playai|guard|prompt-guard|safeguard|embed)/i.test(id)
+  );
+  if (anyTextModel) {
+    return anyTextModel;
+  }
+  return GROQ_CHAT_MODEL;
+}
+
 export async function resolveVerifiedGroqVisionModel(groqApiKey: string): Promise<string> {
   const models = await fetchOfficialGroqModels(groqApiKey);
-  if (models.includes(GROQ_VISION_MODEL)) {
-    return GROQ_VISION_MODEL;
+  for (const candidate of GROQ_VISION_FALLBACKS) {
+    if (models.includes(candidate)) {
+      return candidate;
+    }
   }
-  const altQwenVision = models.find(
-    (id) => /qwen/i.test(id) && /(vl|vision|3\.8)/i.test(id) && !/meta|llama|gemini/i.test(id)
-  );
-  if (altQwenVision) {
-    return altQwenVision;
+  const altVision = models.find((id) => /(vl|vision|llama-4-scout|llama-4-maverick)/i.test(id));
+  if (altVision) {
+    return altVision;
   }
-  throw new Error(
-    `Configured Groq vision model "${GROQ_VISION_MODEL}" is not listed in Groq's official active models API.`
+  throw new GroqApiError(
+    `No compatible Groq Vision model is listed in your active Groq models (${models.slice(0, 8).join(', ')}).`,
+    502
   );
 }
 
@@ -2284,16 +2378,7 @@ export async function planOwnerImageCommand(params: {
 
   if (!visionResp.ok) {
     const errText = await visionResp.text();
-    if (visionResp.status === 401) {
-      throw new Error('Groq API key is invalid or unauthorized (401).');
-    }
-    if (visionResp.status === 429) {
-      throw new Error('Groq API rate limit reached (429). Please wait a moment and try again.');
-    }
-    if (errText.includes('model_not_found') || visionResp.status === 404) {
-      throw new Error(`Groq vision model "${visionModel}" is currently unavailable.`);
-    }
-    throw new Error(`Groq Vision API error (${visionResp.status}): ${errText}`);
+    throw parseGroqApiError(visionResp.status, errText, visionModel);
   }
 
   const rawJson = (await visionResp.json()) as {

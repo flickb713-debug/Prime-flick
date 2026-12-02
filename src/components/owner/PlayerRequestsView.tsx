@@ -1,11 +1,34 @@
 import React, { useMemo, useState } from 'react';
-import { Calendar, CheckCircle2, Clock, UserCheck, XCircle } from 'lucide-react';
+import {
+  AlertTriangle,
+  Ban,
+  Calendar,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  Eye,
+  FileSearch,
+  History,
+  Loader2,
+  Save,
+  UserCheck,
+  XCircle,
+} from 'lucide-react';
 import { useGuild } from '../../context/GuildContext';
-import { approveGuildMemberRequest, rejectGuildMemberRequest } from '../../lib/guildService';
-import type { GuildMemberRequest, GuildRole } from '../../types/guild';
+import {
+  approveGuildMemberRequest,
+  cancelGuildMemberRequest,
+  markApplicationSeen,
+  rejectGuildMemberRequest,
+  saveApplicationChanges,
+} from '../../lib/guildService';
+import type { ApplicationStatus, GuildMemberRequest, GuildRole } from '../../types/guild';
 import { ChangeReviewConfirmModal, type DiffFieldItem } from './ChangeReviewConfirmModal';
 
 const ROLES: GuildRole[] = ['Leader', 'Acting Leader', 'Officer', 'Elder', 'Member'];
+
+type QueueTab = 'active' | 'pending' | 'under_review' | 'approved' | 'rejected' | 'cancelled' | 'all';
 
 function formatRequestDate(ts: unknown): string {
   if (!ts) return 'Just now';
@@ -31,43 +54,99 @@ function formatRequestDate(ts: unknown): string {
   }
 }
 
+function statusBadgeStyle(status: ApplicationStatus): string {
+  if (status === 'approved') return 'bg-emerald-500/20 text-emerald-300 border-emerald-500/35';
+  if (status === 'rejected') return 'bg-red-500/20 text-red-300 border-red-500/35';
+  if (status === 'cancelled') return 'bg-zinc-600/30 text-zinc-300 border-zinc-500/40';
+  if (status === 'under_review') return 'bg-sky-500/20 text-sky-300 border-sky-500/35';
+  return 'bg-amber-500/20 text-amber-300 border-amber-500/35';
+}
+
+function statusDisplayLabel(status: ApplicationStatus): string {
+  if (status === 'under_review') return 'Under Review';
+  if (status === 'approved') return 'Accepted';
+  if (status === 'rejected') return 'Rejected';
+  if (status === 'cancelled') return 'Cancelled';
+  return 'Pending';
+}
+
+interface RequestFormState {
+  uid: string;
+  ign: string;
+  level: string;
+  role: GuildRole;
+  notes: string;
+  queueStatus: 'pending' | 'under_review';
+}
+
 interface PlayerRequestsViewProps {
   onFeedback: (fb: { type: 'ok' | 'err'; text: string } | null) => void;
 }
 
 export function PlayerRequestsView({ onFeedback }: PlayerRequestsViewProps) {
-  const { guildMemberRequests } = useGuild();
-  const [tab, setTab] = useState<'pending' | 'all'>('pending');
-  const [busy, setBusy] = useState(false);
+  const { guildMemberRequests, members, isOwner, permissions } = useGuild();
+  const [tab, setTab] = useState<QueueTab>('active');
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [expandedHistory, setExpandedHistory] = useState<Record<string, boolean>>({});
 
-  const [edits, setEdits] = useState<
-    Record<string, { uid: string; ign: string; level: string; role: GuildRole }>
-  >({});
+  const [edits, setEdits] = useState<Record<string, RequestFormState>>({});
 
   const [pendingAction, setPendingAction] = useState<{
-    type: 'accept' | 'reject';
+    type: 'accept' | 'reject' | 'cancel';
     req: GuildMemberRequest;
   } | null>(null);
 
-  const pendingList = useMemo(
-    () => guildMemberRequests.filter((r) => r.status === 'pending'),
-    [guildMemberRequests]
-  );
+  const canDecide = isOwner || permissions.decideApplications;
+  const canReview = isOwner || permissions.reviewApplications;
 
-  const shownList = tab === 'pending' ? pendingList : guildMemberRequests;
+  const existingMemberUids = useMemo(() => new Set(members.map((m) => m.uid.trim())), [members]);
 
-  const getForm = (req: GuildMemberRequest) =>
+  const counts = useMemo(() => {
+    let pending = 0;
+    let underReview = 0;
+    let approved = 0;
+    let rejected = 0;
+    let cancelled = 0;
+    for (const r of guildMemberRequests) {
+      if (r.status === 'pending') pending += 1;
+      else if (r.status === 'under_review') underReview += 1;
+      else if (r.status === 'approved') approved += 1;
+      else if (r.status === 'rejected') rejected += 1;
+      else if (r.status === 'cancelled') cancelled += 1;
+    }
+    return {
+      active: pending + underReview,
+      pending,
+      underReview,
+      approved,
+      rejected,
+      cancelled,
+      all: guildMemberRequests.length,
+    };
+  }, [guildMemberRequests]);
+
+  const shownList = useMemo(() => {
+    return guildMemberRequests.filter((r) => {
+      if (tab === 'active') return r.status === 'pending' || r.status === 'under_review';
+      if (tab === 'all') return true;
+      return r.status === tab;
+    });
+  }, [guildMemberRequests, tab]);
+
+  const getForm = (req: GuildMemberRequest): RequestFormState =>
     edits[req.id] || {
       uid: req.uid === 'UNABLE_TO_DETECT' ? '' : req.uid,
       ign: req.ign === 'Unable to detect' ? '' : req.ign,
       level: req.level !== null ? String(req.level) : '',
-      role: 'Member' as GuildRole,
+      role: req.targetRole || 'Member',
+      notes: req.notes || '',
+      queueStatus: req.status === 'under_review' ? 'under_review' : 'pending',
     };
 
-  const updateField = (
+  const updateField = <K extends keyof RequestFormState>(
     req: GuildMemberRequest,
-    field: 'uid' | 'ign' | 'level' | 'role',
-    value: string
+    field: K,
+    value: RequestFormState[K]
   ) => {
     const base = getForm(req);
     setEdits((prev) => ({
@@ -75,106 +154,194 @@ export function PlayerRequestsView({ onFeedback }: PlayerRequestsViewProps) {
       [req.id]: {
         ...base,
         [field]: value,
-      } as { uid: string; ign: string; level: string; role: GuildRole },
+      },
     }));
+  };
+
+  const clearEdit = (reqId: string) => {
+    setEdits((prev) => {
+      const next = { ...prev };
+      delete next[reqId];
+      return next;
+    });
+  };
+
+  const handleMarkSeen = async (req: GuildMemberRequest) => {
+    setBusyId(req.id);
+    onFeedback(null);
+    try {
+      await markApplicationSeen(req.id);
+      onFeedback({
+        type: 'ok',
+        text: `Marked application for ${req.ign || req.id} as Seen.`,
+      });
+    } catch (err) {
+      onFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to mark application as seen.',
+      });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleSaveChanges = async (
+    req: GuildMemberRequest,
+    forcedStatus?: 'pending' | 'under_review'
+  ) => {
+    const form = getForm(req);
+    setBusyId(req.id);
+    onFeedback(null);
+    try {
+      const targetStatus = forcedStatus || form.queueStatus;
+      await saveApplicationChanges({
+        requestId: req.id,
+        uid: form.uid.trim(),
+        ign: form.ign.trim(),
+        level: form.level.trim() ? Number(form.level.trim()) : null,
+        targetRole: form.role,
+        notes: form.notes.trim() || null,
+        status: targetStatus,
+      });
+      clearEdit(req.id);
+      onFeedback({
+        type: 'ok',
+        text:
+          forcedStatus === 'under_review'
+            ? `Moved ${form.ign.trim() || req.ign} to Under Review and saved.`
+            : `Saved changes for ${form.ign.trim() || req.ign} (${statusDisplayLabel(targetStatus)}).`,
+      });
+    } catch (err) {
+      onFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Failed to save application changes.',
+      });
+    } finally {
+      setBusyId(null);
+    }
   };
 
   const confirmAction = async () => {
     if (!pendingAction) return;
-    setBusy(true);
+    const req = pendingAction.req;
+    const form = getForm(req);
+    setBusyId(req.id);
     onFeedback(null);
     try {
       if (pendingAction.type === 'accept') {
-        const form = getForm(pendingAction.req);
-        await approveGuildMemberRequest(pendingAction.req.id, {
+        await approveGuildMemberRequest(req.id, {
           uid: form.uid.trim(),
           ign: form.ign.trim(),
           level: form.level.trim() ? Number(form.level.trim()) : null,
           role: form.role,
+          notes: form.notes.trim() || null,
         });
+        clearEdit(req.id);
         onFeedback({
           type: 'ok',
           text: `Accepted ${form.ign.trim()} (UID: ${form.uid.trim()}) into the Players roster.`,
         });
-      } else {
-        await rejectGuildMemberRequest(pendingAction.req.id);
+      } else if (pendingAction.type === 'reject') {
+        await rejectGuildMemberRequest(req.id, form.notes.trim() || null);
+        clearEdit(req.id);
         onFeedback({
           type: 'ok',
-          text: `Rejected membership request for ${pendingAction.req.ign}.`,
+          text: `Rejected application for ${req.ign}.`,
+        });
+      } else {
+        await cancelGuildMemberRequest(req.id, form.notes.trim() || null);
+        clearEdit(req.id);
+        onFeedback({
+          type: 'ok',
+          text: `Cancelled application for ${req.ign}.`,
         });
       }
       setPendingAction(null);
     } catch (err) {
       onFeedback({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Unable to process player request.',
+        text: err instanceof Error ? err.message : 'Unable to process application action.',
       });
     } finally {
-      setBusy(false);
+      setBusyId(null);
     }
   };
 
   const confirmChanges: DiffFieldItem[] = useMemo(() => {
     if (!pendingAction) return [];
-    const form = getForm(pendingAction.req);
+    const req = pendingAction.req;
+    const form = getForm(req);
     if (pendingAction.type === 'accept') {
       return [
         {
           label: 'Applicant Player Name (IGN)',
-          before: pendingAction.req.ign,
-          after: form.ign.trim() || pendingAction.req.ign,
+          before: req.ign,
+          after: form.ign.trim() || req.ign,
         },
         {
           label: 'Applicant UID',
-          before: pendingAction.req.uid,
-          after: form.uid.trim() || pendingAction.req.uid,
+          before: req.uid,
+          after: form.uid.trim() || req.uid,
         },
         {
           label: 'Assigned Role & Level',
-          before: 'Pending Request',
-          after: `${form.role} · Level ${form.level || 'N/A'} (Added to Players)`,
+          before: statusDisplayLabel(req.status),
+          after: `${form.role} · Level ${form.level || 'N/A'} (Accepted & Added to Players)`,
+        },
+      ];
+    }
+    if (pendingAction.type === 'cancel') {
+      return [
+        {
+          label: 'Application Status',
+          before: statusDisplayLabel(req.status),
+          after: `Cancelled (${req.ign} · UID ${req.uid})`,
         },
       ];
     }
     return [
       {
-        label: 'Request Status',
-        before: 'Pending',
-        after: `Rejected (${pendingAction.req.ign} · UID ${pendingAction.req.uid})`,
+        label: 'Application Status',
+        before: statusDisplayLabel(req.status),
+        after: `Rejected (${req.ign} · UID ${req.uid})`,
       },
     ];
   }, [pendingAction, edits]);
+
+  const tabItems: Array<{ id: QueueTab; label: string; count: number }> = [
+    { id: 'active', label: 'Active Queue', count: counts.active },
+    { id: 'pending', label: 'Pending', count: counts.pending },
+    { id: 'under_review', label: 'Under Review', count: counts.underReview },
+    { id: 'approved', label: 'Accepted', count: counts.approved },
+    { id: 'rejected', label: 'Rejected', count: counts.rejected },
+    { id: 'cancelled', label: 'Cancelled', count: counts.cancelled },
+    { id: 'all', label: 'All', count: counts.all },
+  ];
 
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h3 className="text-lg font-bold text-white">Player Accept Requests</h3>
+          <h3 className="text-lg font-bold text-white">Applications Queue &amp; Status Review</h3>
           <p className="text-xs text-[#A1A1AA] mt-0.5">
-            Review verified Free Fire MAX submissions. Accepting adds the player to public roster
-            and prevents duplicate UIDs.
+            Active Queue includes both Pending and Under Review applications. Save edits, mark seen,
+            or Accept / Reject / Cancel with persistent audit history.
           </p>
         </div>
 
-        <div className="flex items-center gap-1 p-1 rounded-xl bg-[#171717] border border-[#3A3A3A]">
-          <button
-            type="button"
-            onClick={() => setTab('pending')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-              tab === 'pending' ? 'bg-[#DC143C] text-white' : 'text-[#A1A1AA] hover:text-white'
-            }`}
-          >
-            Pending ({pendingList.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('all')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-              tab === 'all' ? 'bg-[#DC143C] text-white' : 'text-[#A1A1AA] hover:text-white'
-            }`}
-          >
-            All Records ({guildMemberRequests.length})
-          </button>
+        <div className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[#171717] border border-[#3A3A3A]">
+          {tabItems.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setTab(t.id)}
+              className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                tab === t.id ? 'bg-[#DC143C] text-white' : 'text-[#A1A1AA] hover:text-white'
+              }`}
+            >
+              {t.label} ({t.count})
+            </button>
+          ))}
         </div>
       </div>
 
@@ -184,18 +351,24 @@ export function PlayerRequestsView({ onFeedback }: PlayerRequestsViewProps) {
             <UserCheck className="w-5 h-5" />
           </div>
           <p className="text-sm font-semibold text-white">
-            {tab === 'pending' ? 'No Pending Player Requests' : 'No Player Request History'}
+            No Applications in {tabItems.find((t) => t.id === tab)?.label}
           </p>
           <p className="text-xs text-[#A1A1AA]">
-            Submissions requiring manual verification will appear here automatically.
+            Pending and Under Review applications appear here automatically when submitted.
           </p>
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-4">
           {shownList.map((req) => {
             const form = getForm(req);
-            const isPending = req.status === 'pending';
+            const isQueueActive = req.status === 'pending' || req.status === 'under_review';
+            const canEditForm = canReview && (isQueueActive || isOwner);
             const submittedAt = formatRequestDate(req.createdAt);
+            const isBusy = busyId === req.id;
+            const dirty = Boolean(edits[req.id]);
+            const duplicateUid =
+              Boolean(form.uid.trim()) && existingMemberUids.has(form.uid.trim()) && req.status !== 'approved';
+            const showHist = Boolean(expandedHistory[req.id]);
 
             return (
               <div
@@ -215,22 +388,37 @@ export function PlayerRequestsView({ onFeedback }: PlayerRequestsViewProps) {
                         {(req.ign || 'PF').slice(0, 2).toUpperCase()}
                       </div>
                     )}
+
                     <div className="min-w-0 space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <h4 className="text-base font-bold text-white truncate">
                           {req.ign || 'Unable to detect'}
                         </h4>
+
                         <span
-                          className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
-                            req.status === 'approved'
-                              ? 'bg-emerald-500/20 text-emerald-300'
-                              : req.status === 'rejected'
-                                ? 'bg-red-500/20 text-red-300'
-                                : 'bg-amber-500/20 text-amber-300'
-                          }`}
+                          className={`px-2 py-0.5 rounded border text-[10px] font-bold uppercase ${statusBadgeStyle(
+                            req.status
+                          )}`}
                         >
-                          {req.status}
+                          {statusDisplayLabel(req.status)}
                         </span>
+
+                        {req.seen ? (
+                          <span className="px-2 py-0.5 rounded bg-[#212121] border border-[#3A3A3A] text-[10px] font-semibold text-zinc-300 inline-flex items-center gap-1">
+                            <Eye className="w-3 h-3 text-emerald-400" />
+                            Seen
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded bg-[#DC143C]/20 border border-[#DC143C]/40 text-[10px] font-bold uppercase text-red-200">
+                            Unseen
+                          </span>
+                        )}
+
+                        {dirty && (
+                          <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] font-bold">
+                            Unsaved Edits
+                          </span>
+                        )}
                       </div>
 
                       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[#A1A1AA]">
@@ -245,7 +433,7 @@ export function PlayerRequestsView({ onFeedback }: PlayerRequestsViewProps) {
                         {req.decidedAt !== undefined && req.decidedAt !== null && (
                           <span className="inline-flex items-center gap-1 text-emerald-300">
                             <Clock className="w-3.5 h-3.5" />
-                            <span>Reviewed: {formatRequestDate(req.decidedAt)}</span>
+                            <span>Decided: {formatRequestDate(req.decidedAt)}</span>
                           </span>
                         )}
                       </div>
@@ -261,13 +449,38 @@ export function PlayerRequestsView({ onFeedback }: PlayerRequestsViewProps) {
                           <span>{req.reason}</span>
                         </div>
                       )}
+                      {duplicateUid && (
+                        <div className="text-[11px] text-red-300 flex items-center gap-1 font-semibold">
+                          <AlertTriangle className="w-3.5 h-3.5 text-[#DC143C] shrink-0" />
+                          <span>
+                            UID {form.uid.trim()} already exists in guild roster. Accepting will be
+                            blocked unless UID is updated.
+                          </span>
+                        </div>
+                      )}
                     </div>
                   </div>
+
+                  {!req.seen && canReview && (
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => void handleMarkSeen(req)}
+                      className="min-h-[34px] px-3 rounded-xl bg-[#212121] border border-[#3A3A3A] hover:border-[#DC143C] text-[11px] font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer shrink-0 disabled:opacity-50"
+                    >
+                      {isBusy ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Eye className="w-3.5 h-3.5 text-[#DC143C]" />
+                      )}
+                      <span>Mark as Seen</span>
+                    </button>
+                  )}
                 </div>
 
-                {isPending && (
+                {canEditForm && (
                   <div className="pt-3 border-t border-[#3A3A3A] space-y-3">
-                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
                       <label className="block text-[11px] text-[#A1A1AA]">
                         IGN
                         <input
@@ -302,7 +515,7 @@ export function PlayerRequestsView({ onFeedback }: PlayerRequestsViewProps) {
                         Guild Role
                         <select
                           value={form.role}
-                          onChange={(e) => updateField(req, 'role', e.target.value)}
+                          onChange={(e) => updateField(req, 'role', e.target.value as GuildRole)}
                           className="mt-1 w-full px-3 py-2 rounded-xl bg-[#212121] border border-[#3A3A3A] text-xs text-white focus:outline-none focus:border-[#DC143C]"
                         >
                           {ROLES.map((r) => (
@@ -312,29 +525,137 @@ export function PlayerRequestsView({ onFeedback }: PlayerRequestsViewProps) {
                           ))}
                         </select>
                       </label>
+                      <label className="block text-[11px] text-[#A1A1AA]">
+                        Queue Status
+                        <select
+                          value={form.queueStatus}
+                          onChange={(e) =>
+                            updateField(
+                              req,
+                              'queueStatus',
+                              e.target.value as 'pending' | 'under_review'
+                            )
+                          }
+                          className="mt-1 w-full px-3 py-2 rounded-xl bg-[#212121] border border-[#3A3A3A] text-xs text-white focus:outline-none focus:border-[#DC143C]"
+                        >
+                          <option value="pending">Pending</option>
+                          <option value="under_review">Under Review</option>
+                        </select>
+                      </label>
                     </div>
 
-                    <div className="flex flex-wrap items-center justify-end gap-2.5">
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => setPendingAction({ type: 'reject', req })}
-                        className="min-h-[40px] px-5 rounded-xl bg-[#212121] border border-[#DC143C]/50 hover:bg-[#DC143C]/20 text-xs font-bold tracking-wider uppercase text-red-300 inline-flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <XCircle className="w-4 h-4 text-[#DC143C]" />
-                        <span>REJECT</span>
-                      </button>
+                    <label className="block text-[11px] text-[#A1A1AA]">
+                      Reviewer Notes
+                      <input
+                        type="text"
+                        value={form.notes}
+                        onChange={(e) => updateField(req, 'notes', e.target.value)}
+                        placeholder="Add verification notes or reason for decision..."
+                        className="mt-1 w-full px-3 py-2 rounded-xl bg-[#212121] border border-[#3A3A3A] text-xs text-white focus:outline-none focus:border-[#DC143C]"
+                      />
+                    </label>
 
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => setPendingAction({ type: 'accept', req })}
-                        className="min-h-[40px] px-5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-xs font-bold tracking-wider uppercase text-white inline-flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <CheckCircle2 className="w-4 h-4" />
-                        <span>ACCEPT</span>
-                      </button>
+                    <div className="flex flex-wrap items-center justify-between gap-2.5 pt-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {req.status === 'pending' && (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleSaveChanges(req, 'under_review')}
+                            className="min-h-[38px] px-3.5 rounded-xl bg-sky-600/20 border border-sky-500/40 hover:bg-sky-600/30 text-xs font-semibold text-sky-200 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                          >
+                            <FileSearch className="w-3.5 h-3.5" />
+                            <span>Under Review</span>
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleSaveChanges(req)}
+                          className={`min-h-[38px] px-4 rounded-xl text-xs font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 ${
+                            dirty
+                              ? 'bg-[#DC143C] hover:bg-[#b91032]'
+                              : 'bg-[#212121] border border-[#3A3A3A] hover:border-[#DC143C]'
+                          }`}
+                        >
+                          {isBusy ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Save className="w-3.5 h-3.5" />
+                          )}
+                          <span>Save Changes</span>
+                        </button>
+                      </div>
+
+                      {canDecide && isQueueActive && (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => setPendingAction({ type: 'cancel', req })}
+                            className="min-h-[38px] px-3.5 rounded-xl bg-[#212121] border border-zinc-500/40 hover:bg-zinc-700/40 text-xs font-semibold text-zinc-200 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                          >
+                            <Ban className="w-3.5 h-3.5 text-zinc-400" />
+                            <span>Cancel App</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => setPendingAction({ type: 'reject', req })}
+                            className="min-h-[38px] px-4 rounded-xl bg-[#212121] border border-[#DC143C]/50 hover:bg-[#DC143C]/20 text-xs font-bold tracking-wider uppercase text-red-300 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                          >
+                            <XCircle className="w-4 h-4 text-[#DC143C]" />
+                            <span>Reject</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => setPendingAction({ type: 'accept', req })}
+                            className="min-h-[38px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-xs font-bold tracking-wider uppercase text-white inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                          >
+                            <CheckCircle2 className="w-4 h-4" />
+                            <span>Accept</span>
+                          </button>
+                        </div>
+                      )}
                     </div>
+                  </div>
+                )}
+
+                {req.history && req.history.length > 0 && (
+                  <div className="pt-2 border-t border-[#3A3A3A]/70">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedHistory((prev) => ({ ...prev, [req.id]: !prev[req.id] }))
+                      }
+                      className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#A1A1AA] hover:text-white cursor-pointer"
+                    >
+                      <History className="w-3.5 h-3.5 text-[#DC143C]" />
+                      <span>Application History ({req.history.length})</span>
+                      {showHist ? (
+                        <ChevronUp className="w-3.5 h-3.5" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+
+                    {showHist && (
+                      <div className="mt-2.5 space-y-1.5 pl-2 border-l-2 border-[#3A3A3A]">
+                        {[...req.history].reverse().map((h, idx) => (
+                          <div key={`${h.at}-${idx}`} className="text-[11px] text-[#D4D4D8] pl-2">
+                            <span className="font-semibold text-white">{h.action}</span>{' '}
+                            <span className="text-[#A1A1AA]">
+                              by {h.actorEmail || 'System'} · {h.at}
+                            </span>
+                            {h.note && <div className="text-[#A1A1AA]">Note: {h.note}</div>}
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -347,19 +668,29 @@ export function PlayerRequestsView({ onFeedback }: PlayerRequestsViewProps) {
         open={Boolean(pendingAction)}
         title={
           pendingAction?.type === 'accept'
-            ? 'Accept Player Request?'
-            : 'Reject Player Request?'
+            ? 'Accept Player Application?'
+            : pendingAction?.type === 'cancel'
+              ? 'Cancel Player Application?'
+              : 'Reject Player Application?'
         }
         subtitle={
           pendingAction?.type === 'accept'
             ? 'Verify details below. Accepting adds this player to the public roster and prevents duplicate UIDs.'
-            : 'This submission will be marked rejected while preserving its review record.'
+            : pendingAction?.type === 'cancel'
+              ? 'This application will be moved to Cancelled while preserving its audit history.'
+              : 'This application will be marked Rejected while preserving its review record.'
         }
         changes={confirmChanges}
         variant={pendingAction?.type === 'accept' ? 'approve' : 'danger'}
-        confirmLabel={pendingAction?.type === 'accept' ? 'ACCEPT PLAYER' : 'REJECT REQUEST'}
-        cancelLabel="CANCEL"
-        loading={busy}
+        confirmLabel={
+          pendingAction?.type === 'accept'
+            ? 'ACCEPT PLAYER'
+            : pendingAction?.type === 'cancel'
+              ? 'CANCEL APPLICATION'
+              : 'REJECT APPLICATION'
+        }
+        cancelLabel="BACK"
+        loading={Boolean(busyId)}
         onCancel={() => setPendingAction(null)}
         onConfirm={confirmAction}
       />

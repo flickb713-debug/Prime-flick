@@ -6,10 +6,15 @@ import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import {
+  GroqApiError,
   ImageValidationError,
   executeOwnerProposal,
+  fetchGroqWithTimeout,
+  fetchOfficialGroqModels,
+  parseGroqApiError,
   planOwnerCommand,
   planOwnerImageCommand,
+  resolveVerifiedGroqChatModel,
   resolveVerifiedGroqVisionModel,
   validateUploadedImagePayload,
   type OwnerAiProposal,
@@ -162,21 +167,7 @@ async function startServer() {
     res.json({ ok: true, guildId: GUILD_ID, hasGroqKey: Boolean(process.env.GROQ_API_KEY?.trim()) });
   });
 
-  // Helper to fetch official Groq models
-  async function fetchGroqModels(apiKey: string): Promise<string[]> {
-    try {
-      const resp = await fetch('https://api.groq.com/openai/v1/models', {
-        headers: { Authorization: `Bearer ${apiKey}` },
-      });
-      if (!resp.ok) return [];
-      const data = (await resp.json()) as { data?: Array<{ id: string }> };
-      return (data.data || []).map((m) => m.id);
-    } catch {
-      return [];
-    }
-  }
-
-  // Groq AI Profile Screenshot Analysis endpoint (GROQ ONLY: qwen/qwen3.8-27b)
+  // Groq AI Profile Screenshot Analysis endpoint (GROQ ONLY)
   app.post('/api/ai/analyze-profile', async (req: Request, res: Response) => {
     let tokenPayload: VerifiedTokenPayload;
     try {
@@ -254,16 +245,7 @@ async function startServer() {
 
       if (!groqResp.ok) {
         const errText = await groqResp.text();
-        if (groqResp.status === 401) {
-          throw new Error('Groq API key is invalid or unauthorized (401).');
-        }
-        if (groqResp.status === 429) {
-          throw new Error('Groq API rate limit reached (429). Please wait a moment and try again.');
-        }
-        if (errText.includes('model_not_found') || groqResp.status === 404) {
-          throw new Error(`Groq vision model ${visionModel} is currently unavailable.`);
-        }
-        throw new Error(`Groq Vision API error (${groqResp.status}): ${errText}`);
+        throw parseGroqApiError(groqResp.status, errText, visionModel);
       }
 
       const data = (await groqResp.json()) as {
@@ -359,7 +341,8 @@ async function startServer() {
         },
       });
     } catch (err) {
-      const status = err instanceof ImageValidationError ? err.statusCode : 500;
+      const status =
+        err instanceof ImageValidationError || err instanceof GroqApiError ? err.statusCode : 500;
       res.status(status).json({
         success: false,
         error: err instanceof Error ? err.message : 'Groq profile analysis failed.',
@@ -462,36 +445,34 @@ async function startServer() {
         return;
       }
 
-      const chatModel = 'openai/gpt-oss-120b';
+      const chatModel = await resolveVerifiedGroqChatModel(groqApiKey);
 
-      const groqResp = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${groqApiKey}`,
+      const groqResp = await fetchGroqWithTimeout(
+        'https://api.groq.com/openai/v1/chat/completions',
+        groqApiKey,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            model: chatModel,
+            messages: [
+              {
+                role: 'system',
+                content:
+                  'You are Groq AI assistant helping the owner of PRIME FLICK (Free Fire MAX Guild ID: 3107533949, Pakistan region, owner: flickblaze7@gmail.com). Assist the owner with managing player submissions, summarizing roster statistics, and preparing weekly Monday leaderboard updates. Be concise, professional, and clear.',
+              },
+              {
+                role: 'user',
+                content: `Context: ${contextSummary || 'Guild PRIME FLICK'}\n\nOwner Question/Request: ${prompt}`,
+              },
+            ],
+          }),
         },
-        body: JSON.stringify({
-          model: chatModel,
-          messages: [
-            {
-              role: 'system',
-              content:
-                'You are Groq AI assistant helping the owner of PRIME FLICK (Free Fire MAX Guild ID: 3107533949, Pakistan region, owner: flickblaze7@gmail.com). Assist the owner with managing player submissions, summarizing roster statistics, and preparing weekly Monday leaderboard updates. Be concise, professional, and clear.',
-            },
-            {
-              role: 'user',
-              content: `Context: ${contextSummary || 'Guild PRIME FLICK'}\n\nOwner Question/Request: ${prompt}`,
-            },
-          ],
-        }),
-      });
+        15000
+      );
 
       if (!groqResp.ok) {
         const errText = await groqResp.text();
-        if (errText.includes('model_not_found') || groqResp.status === 404 || groqResp.status === 400) {
-          throw new Error(`Model ${chatModel} does not exist or is not accessible.`);
-        }
-        throw new Error(`Groq API error (${groqResp.status}): ${errText}`);
+        throw parseGroqApiError(groqResp.status, errText, chatModel);
       }
 
       const data = (await groqResp.json()) as {
@@ -499,9 +480,10 @@ async function startServer() {
       };
       const reply = data.choices?.[0]?.message?.content || 'No response from Groq AI.';
 
-      res.json({ success: true, reply });
+      res.json({ success: true, reply, modelUsed: chatModel });
     } catch (err) {
-      res.status(500).json({
+      const status = err instanceof GroqApiError ? err.statusCode : 500;
+      res.status(status).json({
         success: false,
         error: err instanceof Error ? err.message : 'Groq AI chat failed.',
       });
@@ -584,7 +566,8 @@ async function startServer() {
 
       res.json(result);
     } catch (err) {
-      const status = err instanceof ImageValidationError ? err.statusCode : 500;
+      const status =
+        err instanceof ImageValidationError || err instanceof GroqApiError ? err.statusCode : 500;
       res.status(status).json({
         success: false,
         error: err instanceof Error ? err.message : 'Owner AI command failed.',
@@ -671,30 +654,36 @@ async function startServer() {
         return;
       }
 
-      const models = await fetchGroqModels(groqApiKey);
-      const chatModel = 'openai/gpt-oss-120b';
-      const visionModel = 'qwen/qwen3.8-27b';
+      const models = await fetchOfficialGroqModels(groqApiKey);
+      const chatModel = await resolveVerifiedGroqChatModel(groqApiKey);
+      let visionModel = 'unavailable';
+      let hasVisionModel = false;
+      try {
+        visionModel = await resolveVerifiedGroqVisionModel(groqApiKey);
+        hasVisionModel = models.includes(visionModel);
+      } catch {
+        visionModel = 'unavailable';
+        hasVisionModel = false;
+      }
 
-      const textResp = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${groqApiKey}`,
+      const textResp = await fetchGroqWithTimeout(
+        'https://api.groq.com/openai/v1/chat/completions',
+        groqApiKey,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            model: chatModel,
+            messages: [
+              { role: 'user', content: 'Respond with "GROQ API CONNECTED SUCCESSFULLY" if you read this.' },
+            ],
+          }),
         },
-        body: JSON.stringify({
-          model: chatModel,
-          messages: [
-            { role: 'user', content: 'Respond with "GROQ API CONNECTED SUCCESSFULLY" if you read this.' },
-          ],
-        }),
-      });
+        12000
+      );
 
       if (!textResp.ok) {
         const errText = await textResp.text();
-        if (errText.includes('model_not_found') || textResp.status === 404 || textResp.status === 400) {
-          throw new Error(`Model ${chatModel} does not exist or is not accessible.`);
-        }
-        throw new Error(`Groq text test failed (${textResp.status}): ${errText}`);
+        throw parseGroqApiError(textResp.status, errText, chatModel);
       }
 
       const textData = (await textResp.json()) as {
@@ -703,7 +692,6 @@ async function startServer() {
       const textReply = textData.choices?.[0]?.message?.content || '';
 
       const hasChatModel = models.includes(chatModel);
-      const hasVisionModel = models.includes(visionModel);
 
       res.json({
         success: true,
@@ -720,7 +708,8 @@ async function startServer() {
         message: 'Groq API connection test successful!',
       });
     } catch (err) {
-      res.status(500).json({
+      const status = err instanceof GroqApiError ? err.statusCode : 500;
+      res.status(status).json({
         success: false,
         error: err instanceof Error ? err.message : 'Groq test request failed.',
       });

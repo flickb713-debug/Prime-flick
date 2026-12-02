@@ -1,8 +1,11 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   AlertCircle,
+  Ban,
   Camera,
   CheckCircle2,
+  ClipboardList,
+  Clock,
   Loader2,
   Lock,
   ShieldCheck,
@@ -13,7 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { useGuild } from '../context/GuildContext';
-import { registerVerifiedPlayer } from '../lib/guildService';
+import { cancelGuildMemberRequest, registerVerifiedPlayer } from '../lib/guildService';
 import type { ProfileAnalysisResult } from '../types/guild';
 
 async function prepareImageForAnalysis(file: File): Promise<{ dataUrl: string; mimeType: string }> {
@@ -67,7 +70,17 @@ async function cropAvatarFromBox(
     const ctx = canvas.getContext('2d');
     if (!ctx) return null;
 
-    ctx.drawImage(img, sx, sy, Math.min(sw, img.width - sx), Math.min(sh, img.height - sy), 0, 0, 180, 180);
+    ctx.drawImage(
+      img,
+      sx,
+      sy,
+      Math.min(sw, img.width - sx),
+      Math.min(sh, img.height - sy),
+      0,
+      0,
+      180,
+      180
+    );
     return canvas.toDataURL('image/jpeg', 0.86);
   } catch {
     return null;
@@ -90,7 +103,8 @@ class ImageCropLoader {
 }
 
 export function GuildMemberOnboardingModal() {
-  const { onboardingModalOpen, setOnboardingModalOpen, user, setActivePage } = useGuild();
+  const { onboardingModalOpen, setOnboardingModalOpen, user, setActivePage, myMemberRequests } =
+    useGuild();
 
   const [step, setStep] = useState<'ask' | 'not_member' | 'verify' | 'done'>('ask');
   const [screenshotPreview, setScreenshotPreview] = useState<string | null>(null);
@@ -98,12 +112,28 @@ export function GuildMemberOnboardingModal() {
   const [analysis, setAnalysis] = useState<ProfileAnalysisResult | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [cancellingId, setCancellingId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [doneOutcome, setDoneOutcome] = useState<{
     outcome: 'registered' | 'queued';
     uid: string;
     reason?: string;
   } | null>(null);
+
+  const activeApplication = useMemo(
+    () =>
+      myMemberRequests.find((r) => r.status === 'pending' || r.status === 'under_review') || null,
+    [myMemberRequests]
+  );
+
+  const latestClosedApplication = useMemo(
+    () =>
+      myMemberRequests.find(
+        (r) => r.status === 'approved' || r.status === 'rejected' || r.status === 'cancelled'
+      ) || null,
+    [myMemberRequests]
+  );
 
   if (!onboardingModalOpen || !user) return null;
 
@@ -118,7 +148,22 @@ export function GuildMemberOnboardingModal() {
     setOnboardingModalOpen(false);
     setStep('ask');
     setDoneOutcome(null);
+    setStatusNotice(null);
     resetExtraction();
+  };
+
+  const handleCancelActiveApplication = async (requestId: string) => {
+    setCancellingId(requestId);
+    setErrorMsg(null);
+    setStatusNotice(null);
+    try {
+      await cancelGuildMemberRequest(requestId, 'Cancelled by applicant');
+      setStatusNotice('Your active application was cancelled. You can submit a fresh one anytime.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to cancel your application.');
+    } finally {
+      setCancellingId(null);
+    }
   };
 
   const handleScreenshotSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -137,7 +182,7 @@ export function GuildMemberOnboardingModal() {
 
       const token = await user.getIdToken();
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 15000);
+      const timer = setTimeout(() => controller.abort(), 18000);
       let resp: Response;
       try {
         resp = await fetch('/api/ai/analyze-profile', {
@@ -154,9 +199,9 @@ export function GuildMemberOnboardingModal() {
         });
       } catch (fetchErr) {
         if (fetchErr instanceof Error && fetchErr.name === 'AbortError') {
-          throw new Error('Groq Vision analysis timed out after 15 seconds. Please try again.');
+          throw new Error('Groq Vision analysis timed out after 18 seconds. Please try again.');
         }
-        throw fetchErr;
+        throw new Error('Network error contacting verification server. Please check your connection.');
       } finally {
         clearTimeout(timer);
       }
@@ -190,10 +235,10 @@ export function GuildMemberOnboardingModal() {
   };
 
   const handleContinueRegistration = async () => {
-    if (!analysis || submitting) return;
+    if (!analysis || submitting || activeApplication) return;
     setSubmitting(true);
     setErrorMsg(null);
-    const minWait = new Promise<void>((resolve) => setTimeout(resolve, 2000));
+    const minWait = new Promise<void>((resolve) => setTimeout(resolve, 1200));
     try {
       const [result] = await Promise.all([
         registerVerifiedPlayer({
@@ -242,8 +287,90 @@ export function GuildMemberOnboardingModal() {
           </button>
         </div>
 
-        <div className="mt-5">
-          {/* STEP 1: Ask Membership Question (English Only) */}
+        <div className="mt-5 space-y-4">
+          {statusNotice && (
+            <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/35 text-xs text-emerald-300 flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>{statusNotice}</span>
+            </div>
+          )}
+
+          {errorMsg && step !== 'verify' && (
+            <div
+              role="alert"
+              className="p-3 rounded-xl bg-[#DC143C]/15 border border-[#DC143C]/40 text-xs text-red-200 flex items-start gap-2"
+            >
+              <AlertCircle className="w-4 h-4 text-[#DC143C] shrink-0 mt-0.5" />
+              <span>{errorMsg}</span>
+            </div>
+          )}
+
+          {/* Active Application Tracker & Duplicate Submission Prevention */}
+          {activeApplication && (
+            <div className="rounded-xl bg-[#141417] border border-amber-500/40 p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-bold text-amber-300 uppercase tracking-wider">
+                  <Clock className="w-4 h-4" />
+                  <span>Active Application ({activeApplication.status.replace('_', ' ')})</span>
+                </div>
+                <span className="text-[11px] font-mono text-[#A1A1AA]">
+                  UID: {activeApplication.uid}
+                </span>
+              </div>
+
+              <div className="text-xs text-[#D4D4D8] space-y-1">
+                <div>
+                  IGN: <strong className="text-white">{activeApplication.ign}</strong> · Level:{' '}
+                  {activeApplication.level ?? 'N/A'}
+                </div>
+                {activeApplication.notes && (
+                  <div className="text-[11px] text-[#A1A1AA]">
+                    Staff Note: {activeApplication.notes}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <span className="text-[11px] text-[#A1A1AA]">
+                  Only one active application is allowed at a time.
+                </span>
+                <button
+                  type="button"
+                  disabled={cancellingId === activeApplication.id}
+                  onClick={() => void handleCancelActiveApplication(activeApplication.id)}
+                  className="min-h-[34px] px-3 rounded-xl bg-[#27272A] border border-[#DC143C]/45 hover:bg-[#DC143C]/20 text-xs font-semibold text-red-200 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  {cancellingId === activeApplication.id ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Ban className="w-3.5 h-3.5 text-[#DC143C]" />
+                  )}
+                  <span>Cancel Application</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {!activeApplication && latestClosedApplication && step === 'ask' && (
+            <div className="rounded-xl bg-[#141417] border border-[#3A3A3A] p-3.5 space-y-1">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-white inline-flex items-center gap-1.5">
+                  <ClipboardList className="w-3.5 h-3.5 text-[#DC143C]" />
+                  Last Application: {latestClosedApplication.ign}
+                </span>
+                <span className="px-2 py-0.5 rounded bg-[#27272A] text-[10px] font-bold uppercase text-zinc-200">
+                  {latestClosedApplication.status}
+                </span>
+              </div>
+              {latestClosedApplication.notes && (
+                <div className="text-[11px] text-[#A1A1AA]">
+                  Note: {latestClosedApplication.notes}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* STEP 1: Ask Membership Question */}
           {step === 'ask' && (
             <div className="space-y-5 text-center py-2">
               <div className="w-12 h-12 mx-auto rounded-2xl bg-[#DC143C]/15 border border-[#DC143C]/35 flex items-center justify-center text-[#DC143C]">
@@ -264,8 +391,9 @@ export function GuildMemberOnboardingModal() {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
                 <button
                   type="button"
+                  disabled={Boolean(activeApplication)}
                   onClick={() => setStep('verify')}
-                  className="min-h-[48px] px-4 rounded-xl bg-[#DC143C] hover:bg-[#b91032] text-xs font-bold tracking-wider uppercase text-white transition-colors cursor-pointer"
+                  className="min-h-[48px] px-4 rounded-xl bg-[#DC143C] hover:bg-[#b91032] disabled:opacity-45 text-xs font-bold tracking-wider uppercase text-white transition-colors cursor-pointer"
                 >
                   YES, I AM A MEMBER
                 </button>
@@ -354,7 +482,7 @@ export function GuildMemberOnboardingModal() {
                   <input
                     type="file"
                     accept="image/*"
-                    disabled={analyzing || submitting}
+                    disabled={analyzing || submitting || Boolean(activeApplication)}
                     onChange={handleScreenshotSelected}
                     className="hidden"
                   />
@@ -387,7 +515,7 @@ export function GuildMemberOnboardingModal() {
                         analysis.certain ? 'text-emerald-400 font-semibold' : 'text-amber-400 font-semibold'
                       }
                     >
-                      {analysis.certain ? 'High Confidence' : 'Needs Owner Review'}
+                      {analysis.certain ? 'High Confidence' : 'Needs Staff Review'}
                     </span>
                   </div>
 
@@ -458,7 +586,7 @@ export function GuildMemberOnboardingModal() {
                   {!analysis.certain && (
                     <p className="text-[11px] text-amber-300/90 leading-relaxed pt-1">
                       Some details were unclear in the screenshot. If you continue, your submission
-                      will be sent to the Guild Owner for manual approval, or you can upload a
+                      will be sent to the Guild Review Queue for manual approval, or you can upload a
                       clearer screenshot above.
                     </p>
                   )}
@@ -477,7 +605,7 @@ export function GuildMemberOnboardingModal() {
 
                 <button
                   type="button"
-                  disabled={!analysis || analyzing || submitting}
+                  disabled={!analysis || analyzing || submitting || Boolean(activeApplication)}
                   onClick={() => void handleContinueRegistration()}
                   className="min-h-[44px] px-6 rounded-xl bg-[#DC143C] hover:bg-[#b91032] disabled:opacity-60 text-xs font-bold tracking-wider uppercase text-white cursor-pointer inline-flex items-center justify-center gap-2 transition-colors"
                 >
@@ -517,14 +645,14 @@ export function GuildMemberOnboardingModal() {
               <h3 className="text-lg font-bold text-white">
                 {doneOutcome.outcome === 'registered'
                   ? 'Membership Verified & Added!'
-                  : 'Submitted for Owner Verification'}
+                  : 'Submitted for Guild Review'}
               </h3>
 
               <p className="text-sm text-[#A1A1AA] leading-relaxed">
                 {doneOutcome.outcome === 'registered'
                   ? `Your verified Free Fire MAX profile (UID: ${doneOutcome.uid}) has been saved automatically to the PRIME FLICK Players roster.`
                   : doneOutcome.reason ||
-                    'Your submission has been placed in the Owner review queue (flickblaze7@gmail.com).'}
+                    'Your submission has been placed in the Pending Review queue.'}
               </p>
 
               <div className="flex flex-col sm:flex-row gap-3 pt-2">

@@ -2,6 +2,65 @@ export type NavPage = 'home' | 'player' | 'leaderboard' | 'about' | 'admin';
 
 export type GuildRole = 'Leader' | 'Acting Leader' | 'Officer' | 'Elder' | 'Member';
 
+export type StaffRole = 'owner' | 'admin' | 'moderator' | 'staff' | 'member';
+
+export type ApplicationStatus =
+  | 'pending'
+  | 'under_review'
+  | 'approved'
+  | 'rejected'
+  | 'cancelled';
+
+export interface RolePermissionSet {
+  accessPanel: boolean;
+  reviewApplications: boolean;
+  decideApplications: boolean;
+  managePlayers: boolean;
+  manageLeaderboard: boolean;
+  manageGuildInfo: boolean;
+  manageWebsite: boolean;
+  useOwnerAi: boolean;
+  viewHealth: boolean;
+  manageUsers: boolean;
+  manageRoles: boolean;
+}
+
+export interface RbacRoleDefinition {
+  id: string;
+  name: string;
+  description: string;
+  baseRole: 'owner' | 'admin' | 'moderator' | 'staff';
+  isSystem: boolean;
+  priority: number;
+  permissions: RolePermissionSet;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+  updatedByUid?: string;
+}
+
+export interface AppUserProfile {
+  uid: string;
+  email: string;
+  displayName: string | null;
+  photoURL: string | null;
+  staffRole: StaffRole;
+  customRoleId: string | null;
+  disabled: boolean;
+  createdAt?: unknown;
+  lastLoginAt?: unknown;
+  updatedAt?: unknown;
+  updatedByUid?: string;
+}
+
+export interface ApplicationHistoryEntry {
+  status: ApplicationStatus;
+  action: string;
+  actorEmail: string;
+  actorUid: string;
+  at: string;
+  note?: string;
+}
+
 export interface GuildSettings {
   guildId: string;
   guildName: string;
@@ -44,10 +103,18 @@ export interface GuildMemberRequest {
   totalGlory: number | null;
   avatarUrl: string | null;
   reason?: string | null;
-  status: 'pending' | 'approved' | 'rejected';
+  notes?: string | null;
+  targetRole?: GuildRole | null;
+  status: ApplicationStatus;
+  seen?: boolean;
+  seenAt?: unknown;
+  seenByUid?: string | null;
   decidedAt?: unknown;
   decidedByUid?: string | null;
+  history?: ApplicationHistoryEntry[];
   createdAt?: unknown;
+  updatedAt?: unknown;
+  updatedByUid?: string | null;
 }
 
 export interface OwnerChatMessage {
@@ -64,6 +131,7 @@ export interface ActivityLogEntry {
   detail: string;
   actorEmail: string;
   actorUid?: string;
+  actorRole?: string;
   target?: string;
   result?: 'success' | 'error' | 'blocked';
   createdAt?: unknown;

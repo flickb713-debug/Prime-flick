@@ -16,6 +16,7 @@ import {
   writeBatch,
   type Unsubscribe,
 } from 'firebase/firestore';
+import type { User } from 'firebase/auth';
 import { getDownloadURL, ref as storageRef, uploadString } from 'firebase/storage';
 import {
   app,
@@ -33,8 +34,12 @@ import {
   PRIME_FLICK_GUILD_ID,
   PRIME_FLICK_WHATSAPP_URL,
 } from './defaultSiteConfig';
+import { BUILT_IN_ROLE_DEFAULTS, EMPTY_PERMISSIONS } from './rbac';
 import type {
   ActivityLogEntry,
+  ApplicationHistoryEntry,
+  ApplicationStatus,
+  AppUserProfile,
   GuildMember,
   GuildMemberRequest,
   GuildRole,
@@ -44,9 +49,12 @@ import type {
   OwnerAiProposal,
   OwnerChatMessage,
   ProfileAnalysisResult,
+  RbacRoleDefinition,
+  RolePermissionSet,
   SiteConfig,
   SiteDraftRecord,
   SiteVersionSnapshot,
+  StaffRole,
 } from '../types/guild';
 
 export { PRIME_FLICK_GUILD_ID, PRIME_FLICK_WHATSAPP_URL };
@@ -100,6 +108,15 @@ export function normalizeRole(raw: string | undefined | null): GuildRole {
   return 'Member';
 }
 
+export function normalizeApplicationStatus(raw: unknown): ApplicationStatus {
+  const s = String(raw ?? '').trim().toLowerCase();
+  if (s === 'under_review' || s === 'under review') return 'under_review';
+  if (s === 'approved' || s === 'accepted') return 'approved';
+  if (s === 'rejected') return 'rejected';
+  if (s === 'cancelled' || s === 'canceled') return 'cancelled';
+  return 'pending';
+}
+
 export function getPakistanTimeString(): string {
   try {
     return new Date().toLocaleString('en-US', {
@@ -150,6 +167,111 @@ async function fetchWithTimeout(
     throw err;
   } finally {
     clearTimeout(timer);
+  }
+}
+
+// --- User Profile Sync & Owner Bootstrap ---
+
+export async function syncUserProfileOnSignIn(user: User): Promise<void> {
+  if (!user.uid || !user.emailVerified) return;
+  const userRef = doc(db, 'users', user.uid);
+  const ownerFlag = isUserOwner(user);
+
+  try {
+    const snap = await getDoc(userRef);
+    const safePhoto = sanitizeSafeUrl(user.photoURL);
+    const cleanName = user.displayName ? user.displayName.trim().slice(0, 128) : null;
+    const cleanEmail = (user.email || '').trim().slice(0, 128);
+
+    if (!snap.exists()) {
+      await setDoc(userRef, {
+        uid: user.uid,
+        email: cleanEmail,
+        displayName: cleanName,
+        photoURL: safePhoto,
+        staffRole: ownerFlag ? 'owner' : 'member',
+        customRoleId: null,
+        disabled: false,
+        createdAt: serverTimestamp(),
+        lastLoginAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+        updatedByUid: user.uid,
+      });
+    } else {
+      const d = snap.data();
+      const updatePayload: Record<string, unknown> = {
+        email: cleanEmail || d.email || 'user@primeflick.local',
+        displayName: cleanName ?? d.displayName ?? null,
+        photoURL: safePhoto ?? d.photoURL ?? null,
+        lastLoginAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+        updatedByUid: user.uid,
+      };
+      if (ownerFlag && (d.staffRole !== 'owner' || d.disabled === true)) {
+        updatePayload.staffRole = 'owner';
+        updatePayload.disabled = false;
+      }
+      await updateDoc(userRef, updatePayload);
+    }
+  } catch (err) {
+    console.warn('User profile sync notice:', err instanceof Error ? err.message : err);
+  }
+}
+
+export async function ensureOwnerBootstrapData(): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !isUserOwner(user)) return;
+
+  try {
+    // 1. Ensure admins/{uid} exists
+    const adminRef = doc(db, 'admins', user.uid);
+    const adminSnap = await getDoc(adminRef);
+    if (!adminSnap.exists()) {
+      await setDoc(adminRef, {
+        uid: user.uid,
+        email: user.email || OWNER_EMAIL,
+        createdAt: serverTimestamp(),
+      });
+    }
+
+    // 2. Ensure built-in RBAC roles exist without overwriting customized permissions
+    for (const key of ['owner', 'admin', 'moderator', 'staff'] as const) {
+      const roleDef = BUILT_IN_ROLE_DEFAULTS[key];
+      const roleRef = doc(db, 'rbac_roles', roleDef.id);
+      const roleSnap = await getDoc(roleRef);
+      if (!roleSnap.exists()) {
+        await setDoc(roleRef, {
+          ...roleDef,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+          updatedByUid: user.uid,
+        });
+      }
+    }
+
+    // 3. Ensure guild_settings/3107533949 exists without overwriting existing data
+    const gsRef = doc(db, 'guild_settings', PRIME_FLICK_GUILD_ID);
+    const gsSnap = await getDoc(gsRef);
+    if (!gsSnap.exists()) {
+      await setDoc(gsRef, {
+        ...DEFAULT_GUILD_SETTINGS,
+        updatedAt: serverTimestamp(),
+        updatedByUid: user.uid,
+      });
+    }
+
+    // 4. Ensure site_config/3107533949 exists without overwriting existing data
+    const scRef = doc(db, 'site_config', PRIME_FLICK_GUILD_ID);
+    const scSnap = await getDoc(scRef);
+    if (!scSnap.exists()) {
+      await setDoc(scRef, {
+        ...DEFAULT_SITE_CONFIG,
+        updatedAt: serverTimestamp(),
+        updatedByUid: user.uid,
+      });
+    }
+  } catch (err) {
+    console.warn('Owner bootstrap check notice:', err instanceof Error ? err.message : err);
   }
 }
 
@@ -260,37 +382,193 @@ export function subscribeGuildMembers(
   );
 }
 
+export function subscribeMyUserProfile(
+  userUid: string,
+  onData: (profile: AppUserProfile | null) => void,
+  onError: (err: Error) => void
+): Unsubscribe {
+  const path = `users/${userUid}`;
+  return onSnapshot(
+    doc(db, 'users', userUid),
+    (snap) => {
+      if (!snap.exists()) {
+        onData(null);
+        return;
+      }
+      const d = snap.data();
+      onData({
+        uid: typeof d.uid === 'string' ? d.uid : snap.id,
+        email: typeof d.email === 'string' ? d.email : '',
+        displayName: typeof d.displayName === 'string' ? d.displayName : null,
+        photoURL: sanitizeSafeUrl(typeof d.photoURL === 'string' ? d.photoURL : null),
+        staffRole: (d.staffRole as StaffRole) || 'member',
+        customRoleId: typeof d.customRoleId === 'string' ? d.customRoleId : null,
+        disabled: Boolean(d.disabled),
+        createdAt: d.createdAt,
+        lastLoginAt: d.lastLoginAt,
+        updatedAt: d.updatedAt,
+        updatedByUid: typeof d.updatedByUid === 'string' ? d.updatedByUid : undefined,
+      });
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.GET, path);
+      } catch (e) {
+        onError(e instanceof Error ? e : new Error(String(e)));
+      }
+    }
+  );
+}
+
+export function subscribeRbacRoles(
+  onData: (roles: RbacRoleDefinition[]) => void,
+  onError: (err: Error) => void
+): Unsubscribe {
+  const path = 'rbac_roles';
+  return onSnapshot(
+    collection(db, path),
+    (snapshot) => {
+      const list: RbacRoleDefinition[] = snapshot.docs.map((docSnap) => {
+        const d = docSnap.data();
+        const base: 'owner' | 'admin' | 'moderator' | 'staff' =
+          d.baseRole === 'owner' ||
+          d.baseRole === 'admin' ||
+          d.baseRole === 'moderator' ||
+          d.baseRole === 'staff'
+            ? d.baseRole
+            : 'staff';
+        const fallbackPerms = BUILT_IN_ROLE_DEFAULTS[base].permissions;
+        const p = (d.permissions || {}) as Partial<RolePermissionSet>;
+        return {
+          id: typeof d.id === 'string' ? d.id : docSnap.id,
+          name: typeof d.name === 'string' ? d.name : docSnap.id,
+          description: typeof d.description === 'string' ? d.description : '',
+          baseRole: base,
+          isSystem: Boolean(d.isSystem),
+          priority: typeof d.priority === 'number' ? d.priority : 20,
+          permissions: {
+            ...EMPTY_PERMISSIONS,
+            ...fallbackPerms,
+            ...p,
+          },
+          createdAt: d.createdAt,
+          updatedAt: d.updatedAt,
+          updatedByUid: typeof d.updatedByUid === 'string' ? d.updatedByUid : undefined,
+        };
+      });
+      list.sort((a, b) => b.priority - a.priority);
+      onData(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (e) {
+        onError(e instanceof Error ? e : new Error(String(e)));
+      }
+    }
+  );
+}
+
+export function subscribeAllUsers(
+  onData: (users: AppUserProfile[]) => void,
+  onError: (err: Error) => void
+): Unsubscribe {
+  const path = 'users';
+  const q = query(collection(db, path), limit(200));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list: AppUserProfile[] = snapshot.docs.map((docSnap) => {
+        const d = docSnap.data();
+        return {
+          uid: typeof d.uid === 'string' ? d.uid : docSnap.id,
+          email: typeof d.email === 'string' ? d.email : '',
+          displayName: typeof d.displayName === 'string' ? d.displayName : null,
+          photoURL: sanitizeSafeUrl(typeof d.photoURL === 'string' ? d.photoURL : null),
+          staffRole: (d.staffRole as StaffRole) || 'member',
+          customRoleId: typeof d.customRoleId === 'string' ? d.customRoleId : null,
+          disabled: Boolean(d.disabled),
+          createdAt: d.createdAt,
+          lastLoginAt: d.lastLoginAt,
+          updatedAt: d.updatedAt,
+          updatedByUid: typeof d.updatedByUid === 'string' ? d.updatedByUid : undefined,
+        };
+      });
+      onData(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (e) {
+        onError(e instanceof Error ? e : new Error(String(e)));
+      }
+    }
+  );
+}
+
+function mapRequestDoc(docSnap: { id: string; data: () => Record<string, unknown> }): GuildMemberRequest {
+  const d = docSnap.data();
+  return {
+    id: docSnap.id,
+    userUid: typeof d.userUid === 'string' ? d.userUid : '',
+    userEmail: typeof d.userEmail === 'string' ? d.userEmail : null,
+    uid: typeof d.uid === 'string' ? d.uid : '',
+    ign: typeof d.ign === 'string' ? d.ign : '',
+    level: typeof d.level === 'number' ? d.level : null,
+    totalGlory: typeof d.totalGlory === 'number' ? d.totalGlory : null,
+    avatarUrl: sanitizeSafeUrl(typeof d.avatarUrl === 'string' ? d.avatarUrl : null),
+    reason: typeof d.reason === 'string' ? d.reason : null,
+    notes: typeof d.notes === 'string' ? d.notes : null,
+    targetRole: d.targetRole ? normalizeRole(String(d.targetRole)) : 'Member',
+    status: normalizeApplicationStatus(d.status),
+    seen: Boolean(d.seen),
+    seenAt: d.seenAt ?? null,
+    seenByUid: typeof d.seenByUid === 'string' ? d.seenByUid : null,
+    decidedAt: d.decidedAt ?? null,
+    decidedByUid: typeof d.decidedByUid === 'string' ? d.decidedByUid : null,
+    history: Array.isArray(d.history) ? (d.history as ApplicationHistoryEntry[]) : [],
+    createdAt: d.createdAt,
+    updatedAt: d.updatedAt,
+    updatedByUid: typeof d.updatedByUid === 'string' ? d.updatedByUid : null,
+  };
+}
+
 export function subscribeGuildMemberRequests(
   onData: (requests: GuildMemberRequest[]) => void,
   onError: (err: Error) => void
 ): Unsubscribe {
-  const user = auth.currentUser;
-  if (!isUserOwner(user) || !user) {
-    onError(new Error('Owner authentication required before listing player requests.'));
-    return () => {};
-  }
   const path = 'guild_member_requests';
-  const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(100));
+  const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(150));
   return onSnapshot(
     q,
     (snapshot) => {
-      const list: GuildMemberRequest[] = snapshot.docs.map((docSnap) => {
-        const d = docSnap.data();
-        return {
-          id: docSnap.id,
-          userUid: typeof d.userUid === 'string' ? d.userUid : '',
-          userEmail: typeof d.userEmail === 'string' ? d.userEmail : null,
-          uid: typeof d.uid === 'string' ? d.uid : '',
-          ign: typeof d.ign === 'string' ? d.ign : '',
-          level: typeof d.level === 'number' ? d.level : null,
-          totalGlory: typeof d.totalGlory === 'number' ? d.totalGlory : null,
-          avatarUrl: sanitizeSafeUrl(typeof d.avatarUrl === 'string' ? d.avatarUrl : null),
-          reason: typeof d.reason === 'string' ? d.reason : null,
-          status: d.status === 'approved' || d.status === 'rejected' ? d.status : 'pending',
-          decidedAt: d.decidedAt,
-          decidedByUid: typeof d.decidedByUid === 'string' ? d.decidedByUid : null,
-          createdAt: d.createdAt,
-        };
+      onData(snapshot.docs.map(mapRequestDoc));
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (e) {
+        onError(e instanceof Error ? e : new Error(String(e)));
+      }
+    }
+  );
+}
+
+export function subscribeMyMemberRequests(
+  userUid: string,
+  onData: (requests: GuildMemberRequest[]) => void,
+  onError: (err: Error) => void
+): Unsubscribe {
+  const path = 'guild_member_requests';
+  const q = query(collection(db, path), where('userUid', '==', userUid), limit(20));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list = snapshot.docs.map(mapRequestDoc);
+      list.sort((a, b) => {
+        const ta = (a.createdAt as { seconds?: number } | undefined)?.seconds ?? 0;
+        const tb = (b.createdAt as { seconds?: number } | undefined)?.seconds ?? 0;
+        return tb - ta;
       });
       onData(list);
     },
@@ -344,11 +622,6 @@ export function subscribeActivityLogs(
   onData: (logs: ActivityLogEntry[]) => void,
   onError: (err: Error) => void
 ): Unsubscribe {
-  const user = auth.currentUser;
-  if (!isUserOwner(user) || !user) {
-    onError(new Error('Owner authentication required before listing activity logs.'));
-    return () => {};
-  }
   const path = 'activity_logs';
   const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(50));
   return onSnapshot(
@@ -362,6 +635,7 @@ export function subscribeActivityLogs(
           detail: typeof d.detail === 'string' ? d.detail : '',
           actorEmail: typeof d.actorEmail === 'string' ? d.actorEmail : OWNER_EMAIL,
           actorUid: typeof d.actorUid === 'string' ? d.actorUid : undefined,
+          actorRole: typeof d.actorRole === 'string' ? d.actorRole : undefined,
           target: typeof d.target === 'string' ? d.target : undefined,
           result:
             d.result === 'success' || d.result === 'error' || d.result === 'blocked'
@@ -382,22 +656,24 @@ export function subscribeActivityLogs(
   );
 }
 
-export async function logOwnerActivity(
+export async function logStaffActivity(
   action: string,
   detail: string,
   target = 'panel',
-  result: 'success' | 'error' | 'blocked' = 'success'
+  result: 'success' | 'error' | 'blocked' = 'success',
+  actorRole = 'owner'
 ): Promise<void> {
   const user = auth.currentUser;
-  if (!isUserOwner(user) || !user) return;
-  const id = `log_${Date.now()}`;
+  if (!user || !user.emailVerified) return;
+  const id = `log_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
   try {
     await setDoc(doc(db, 'activity_logs', id), {
       id,
       action: action.slice(0, 128),
       detail: detail.slice(0, 500),
-      actorEmail: user.email || OWNER_EMAIL,
+      actorEmail: (user.email || OWNER_EMAIL).slice(0, 128),
       actorUid: user.uid,
+      actorRole: actorRole.slice(0, 64),
       target: target.slice(0, 128),
       result,
       createdAt: serverTimestamp(),
@@ -406,6 +682,8 @@ export async function logOwnerActivity(
     // non-fatal audit log write
   }
 }
+
+export const logOwnerActivity = logStaffActivity;
 
 // --- Fast Timeout-Bounded Storage Upload Helper ---
 
@@ -422,7 +700,6 @@ export async function uploadImageAsset(
     const cleanName = fileKey.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
     const ref = storageRef(storage, `${folder}/${user.uid}/${cleanName}_${Date.now()}.jpg`);
 
-    // Cap Storage attempt at 2.5s so blocked/unconfigured Storage buckets never freeze registration
     const url = await withTimeout(
       (async () => {
         await uploadString(ref, dataUrl, 'data_url');
@@ -437,7 +714,7 @@ export async function uploadImageAsset(
   }
 }
 
-// --- Player AI Registration (10s Max Timeout, Duplicate Prevention, No Fake Success) ---
+// --- Player AI Registration (Duplicate Prevention Across Roster & Active Queue) ---
 
 export async function registerVerifiedPlayer(params: {
   analysis: ProfileAnalysisResult;
@@ -511,17 +788,41 @@ export async function registerVerifiedPlayer(params: {
       );
     }
 
-    // 3. Upload extracted avatar (bounded 2.5s timeout -> fast inline compressed JPEG fallback)
+    // 3. Prevent duplicate pending / under_review applications by the same user
+    const myRequestsSnap = await getDocs(
+      query(collection(db, 'guild_member_requests'), where('userUid', '==', user.uid), limit(15))
+    );
+    const activeReq = myRequestsSnap.docs
+      .map((d) => d.data())
+      .find((r) => {
+        const st = normalizeApplicationStatus(r.status);
+        return st === 'pending' || st === 'under_review';
+      });
+    if (activeReq) {
+      throw new Error(
+        `You already have an active application (${activeReq.ign || 'Unknown'} · Status: ${String(activeReq.status).replace('_', ' ')}). Wait for review or cancel it before submitting again.`
+      );
+    }
+
+    // 4. Upload extracted avatar (bounded 2.5s timeout -> fast inline compressed JPEG fallback)
     const storedAvatarUrl = croppedAvatarDataUrl
       ? await uploadImageAsset(croppedAvatarDataUrl, 'avatars', cleanUid || user.uid)
       : null;
 
-    // 4. Route uncertain extractions to Owner review queue
+    // 5. Route uncertain extractions to review queue
     const missingFields = !cleanIgn || !uidValid || cleanLevel === null;
     if (!analysis.certain || missingFields) {
-      const reason = 'Partial or uncertain AI extraction. Sent to Owner review.';
+      const reason = 'Partial or uncertain AI extraction. Sent to Guild Staff/Owner review.';
       const safeReqUid = uidValid ? cleanUid : `pending_${Date.now()}`;
       const requestId = `req_${safeReqUid}_${Date.now()}`;
+      const nowEntry: ApplicationHistoryEntry = {
+        status: 'pending',
+        action: 'Submitted Application',
+        actorEmail: user.email || 'member@primeflick.local',
+        actorUid: user.uid,
+        at: getPakistanTimeString(),
+        note: reason,
+      };
 
       await setDoc(doc(db, 'guild_member_requests', requestId), {
         id: requestId,
@@ -533,14 +834,20 @@ export async function registerVerifiedPlayer(params: {
         totalGlory: 0,
         avatarUrl: storedAvatarUrl,
         reason,
+        notes: null,
+        targetRole: 'Member',
         status: 'pending',
+        seen: false,
+        history: [nowEntry],
         createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+        updatedByUid: user.uid,
       });
 
       return { outcome: 'queued', uid: cleanUid || 'UNABLE_TO_DETECT', reason };
     }
 
-    // 5. Confident unique extraction -> Save directly to guild_members (enforced by Firestore Rules)
+    // 6. Confident unique extraction -> Save directly to guild_members
     const memberPath = `guild_members/${cleanUid}`;
     try {
       await setDoc(doc(db, 'guild_members', cleanUid), {
@@ -571,12 +878,507 @@ export async function registerVerifiedPlayer(params: {
   );
 }
 
+// --- Application Workflow Management (Seen, Under Review, Save, Accept, Reject, Cancel) ---
+
+function buildHistoryArray(
+  existingHistory: unknown,
+  entry: ApplicationHistoryEntry
+): ApplicationHistoryEntry[] {
+  const prev = Array.isArray(existingHistory)
+    ? (existingHistory as ApplicationHistoryEntry[])
+    : [];
+  return [...prev, entry].slice(-25);
+}
+
+export async function markApplicationSeen(requestId: string): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    throw new Error('Verified staff authentication required.');
+  }
+  const reqRef = doc(db, 'guild_member_requests', requestId);
+  const path = `guild_member_requests/${requestId}`;
+  try {
+    const snap = await getDoc(reqRef);
+    if (!snap.exists()) throw new Error('Application record not found.');
+    const d = snap.data();
+    const currentStatus = normalizeApplicationStatus(d.status);
+    const history = buildHistoryArray(d.history, {
+      status: currentStatus,
+      action: 'Marked as Seen',
+      actorEmail: user.email || '',
+      actorUid: user.uid,
+      at: getPakistanTimeString(),
+    });
+    await updateDoc(reqRef, {
+      seen: true,
+      seenAt: serverTimestamp(),
+      seenByUid: user.uid,
+      history,
+      updatedAt: serverTimestamp(),
+      updatedByUid: user.uid,
+    });
+    await logStaffActivity(
+      'Marked Application Seen',
+      `Marked ${d.ign || requestId} as seen.`,
+      path,
+      'success'
+    );
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('not found')) throw error;
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function saveApplicationChanges(input: {
+  requestId: string;
+  uid: string;
+  ign: string;
+  level: number | null;
+  targetRole: GuildRole;
+  notes?: string | null;
+  status?: 'pending' | 'under_review';
+}): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    throw new Error('Verified staff authentication required.');
+  }
+  const reqRef = doc(db, 'guild_member_requests', input.requestId);
+  const path = `guild_member_requests/${input.requestId}`;
+
+  const cleanUid = (input.uid || '').trim().slice(0, 32) || 'UNABLE_TO_DETECT';
+  const cleanIgn = (input.ign || '').trim().slice(0, 64);
+  if (!cleanIgn) {
+    throw new Error('Player IGN cannot be empty when saving.');
+  }
+  const cleanNotes = input.notes ? input.notes.trim().slice(0, 500) : null;
+  const cleanRole = normalizeRole(input.targetRole);
+
+  try {
+    const snap = await getDoc(reqRef);
+    if (!snap.exists()) throw new Error('Application record not found.');
+    const d = snap.data();
+    const prevStatus = normalizeApplicationStatus(d.status);
+    if (prevStatus !== 'pending' && prevStatus !== 'under_review' && !isUserOwner(user)) {
+      throw new Error('Closed applications cannot be edited by non-owners.');
+    }
+    const nextStatus =
+      input.status && (input.status === 'pending' || input.status === 'under_review')
+        ? input.status
+        : prevStatus === 'pending' || prevStatus === 'under_review'
+          ? prevStatus
+          : 'under_review';
+
+    const history = buildHistoryArray(d.history, {
+      status: nextStatus,
+      action: nextStatus !== prevStatus ? `Status -> ${nextStatus}` : 'Saved Application Changes',
+      actorEmail: user.email || '',
+      actorUid: user.uid,
+      at: getPakistanTimeString(),
+      note: cleanNotes || undefined,
+    });
+
+    await updateDoc(reqRef, {
+      uid: cleanUid,
+      ign: cleanIgn,
+      level: input.level,
+      targetRole: cleanRole,
+      notes: cleanNotes,
+      status: nextStatus,
+      seen: true,
+      seenAt: d.seenAt || serverTimestamp(),
+      seenByUid: d.seenByUid || user.uid,
+      history,
+      updatedAt: serverTimestamp(),
+      updatedByUid: user.uid,
+    });
+
+    await logStaffActivity(
+      'Saved Application Changes',
+      `Updated ${cleanIgn} (UID: ${cleanUid}, Status: ${nextStatus}).`,
+      path,
+      'success'
+    );
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.message.includes('cannot be') || error.message.includes('not found'))
+    ) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function approveGuildMemberRequest(
+  requestId: string,
+  overrides?: { uid?: string; ign?: string; level?: number | null; role?: GuildRole; notes?: string | null }
+): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    throw new Error('Verified staff or owner authentication required.');
+  }
+
+  const reqRef = doc(db, 'guild_member_requests', requestId);
+  const path = `guild_member_requests/${requestId}`;
+
+  try {
+    const reqSnap = await getDoc(reqRef);
+    if (!reqSnap.exists()) {
+      throw new Error('Request not found.');
+    }
+    const d = reqSnap.data() as GuildMemberRequest;
+    const prevStatus = normalizeApplicationStatus(d.status);
+    if (prevStatus === 'approved') {
+      throw new Error('This application has already been accepted.');
+    }
+
+    const finalUid = sanitizeUid(overrides?.uid || d.uid);
+    if (!isValidPlayerUid(finalUid)) {
+      throw new Error('Valid Player UID (5–32 chars) is required before accepting.');
+    }
+
+    const existingMember = await getDoc(doc(db, 'guild_members', finalUid));
+    if (existingMember.exists()) {
+      throw new Error(
+        `Player UID ${finalUid} already exists in the Players roster. Duplicate UIDs cannot be created.`
+      );
+    }
+
+    const finalIgn = (overrides?.ign || d.ign).trim().slice(0, 64);
+    if (!finalIgn || finalIgn.toLowerCase() === 'unable to detect') {
+      throw new Error('Valid Player IGN is required before accepting.');
+    }
+    const finalLevel = overrides?.level !== undefined ? overrides.level : d.level;
+    const finalRole = overrides?.role ? normalizeRole(overrides.role) : d.targetRole || 'Member';
+    const finalNotes =
+      overrides?.notes !== undefined
+        ? overrides.notes
+          ? overrides.notes.trim().slice(0, 500)
+          : null
+        : d.notes || null;
+
+    const history = buildHistoryArray(d.history, {
+      status: 'approved',
+      action: 'Accepted Application',
+      actorEmail: user.email || '',
+      actorUid: user.uid,
+      at: getPakistanTimeString(),
+      note: finalNotes || `Added as ${finalRole}`,
+    });
+
+    const memberRef = doc(db, 'guild_members', finalUid);
+    const batch = writeBatch(db);
+
+    batch.set(memberRef, {
+      uid: finalUid,
+      userUid: d.userUid || null,
+      ign: finalIgn,
+      level: finalLevel,
+      totalGlory: d.totalGlory ?? 0,
+      role: finalRole,
+      avatarUrl: sanitizeSafeUrl(d.avatarUrl),
+      characterName: null,
+      status: 'active',
+      verified: true,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+      updatedByUid: user.uid,
+    });
+
+    batch.update(reqRef, {
+      status: 'approved',
+      uid: finalUid,
+      ign: finalIgn,
+      level: finalLevel,
+      targetRole: finalRole,
+      notes: finalNotes,
+      seen: true,
+      seenAt: d.seenAt || serverTimestamp(),
+      seenByUid: d.seenByUid || user.uid,
+      decidedAt: serverTimestamp(),
+      decidedByUid: user.uid,
+      history,
+      updatedAt: serverTimestamp(),
+      updatedByUid: user.uid,
+    });
+    await batch.commit();
+    await logStaffActivity(
+      'Accepted Application',
+      `Accepted ${finalIgn} (UID: ${finalUid}, Role: ${finalRole}).`,
+      `guild_members/${finalUid}`,
+      'success'
+    );
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.message.includes('already') ||
+        error.message.includes('Valid Player') ||
+        error.message.includes('not found'))
+    ) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function rejectGuildMemberRequest(
+  requestId: string,
+  notes?: string | null
+): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    throw new Error('Verified staff or owner authentication required.');
+  }
+  const reqRef = doc(db, 'guild_member_requests', requestId);
+  const path = `guild_member_requests/${requestId}`;
+  try {
+    const snap = await getDoc(reqRef);
+    if (!snap.exists()) throw new Error('Application record not found.');
+    const d = snap.data();
+    const cleanNotes =
+      notes !== undefined ? (notes ? notes.trim().slice(0, 500) : null) : d.notes || null;
+    const history = buildHistoryArray(d.history, {
+      status: 'rejected',
+      action: 'Rejected Application',
+      actorEmail: user.email || '',
+      actorUid: user.uid,
+      at: getPakistanTimeString(),
+      note: cleanNotes || undefined,
+    });
+
+    await updateDoc(reqRef, {
+      status: 'rejected',
+      notes: cleanNotes,
+      seen: true,
+      seenAt: d.seenAt || serverTimestamp(),
+      seenByUid: d.seenByUid || user.uid,
+      decidedAt: serverTimestamp(),
+      decidedByUid: user.uid,
+      history,
+      updatedAt: serverTimestamp(),
+      updatedByUid: user.uid,
+    });
+    await logStaffActivity(
+      'Rejected Application',
+      `Rejected application ${d.ign || requestId}.`,
+      path,
+      'success'
+    );
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('not found')) throw error;
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function cancelGuildMemberRequest(
+  requestId: string,
+  notes?: string | null
+): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    throw new Error('Verified authentication required to cancel an application.');
+  }
+  const reqRef = doc(db, 'guild_member_requests', requestId);
+  const path = `guild_member_requests/${requestId}`;
+  try {
+    const snap = await getDoc(reqRef);
+    if (!snap.exists()) throw new Error('Application record not found.');
+    const d = snap.data();
+    const isSelf = d.userUid === user.uid;
+    const cleanNotes = notes ? notes.trim().slice(0, 500) : d.notes || null;
+
+    const history = buildHistoryArray(d.history, {
+      status: 'cancelled',
+      action: isSelf && !isUserOwner(user) ? 'Applicant Cancelled' : 'Cancelled Application',
+      actorEmail: user.email || '',
+      actorUid: user.uid,
+      at: getPakistanTimeString(),
+      note: cleanNotes || undefined,
+    });
+
+    const payload: Record<string, unknown> = {
+      status: 'cancelled',
+      decidedAt: serverTimestamp(),
+      decidedByUid: user.uid,
+      history,
+      updatedAt: serverTimestamp(),
+      updatedByUid: user.uid,
+    };
+
+    if (!isSelf) {
+      payload.notes = cleanNotes;
+      payload.seen = true;
+      payload.seenAt = d.seenAt || serverTimestamp();
+      payload.seenByUid = d.seenByUid || user.uid;
+    }
+
+    await updateDoc(reqRef, payload);
+
+    if (!isSelf) {
+      await logStaffActivity(
+        'Cancelled Application',
+        `Cancelled application ${d.ign || requestId}.`,
+        path,
+        'success'
+      );
+    }
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('not found')) throw error;
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+// --- RBAC Roles & User Management (Owner / Admin Permissions Enforced in Rules) ---
+
+export async function saveRbacRoleOwner(input: {
+  id: string;
+  name: string;
+  description: string;
+  baseRole: 'owner' | 'admin' | 'moderator' | 'staff';
+  isSystem: boolean;
+  priority: number;
+  permissions: RolePermissionSet;
+}): Promise<void> {
+  const user = auth.currentUser;
+  if (!isUserOwner(user) || !user) {
+    throw new Error('Only the Guild Owner can create or edit RBAC roles.');
+  }
+  const cleanId = input.id
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '_')
+    .slice(0, 64);
+  if (!cleanId) {
+    throw new Error('Valid Role ID is required.');
+  }
+  const roleRef = doc(db, 'rbac_roles', cleanId);
+  const path = `rbac_roles/${cleanId}`;
+  try {
+    const existing = await getDoc(roleRef);
+    const enforcedPerms: RolePermissionSet =
+      cleanId === 'owner'
+        ? { ...BUILT_IN_ROLE_DEFAULTS.owner.permissions }
+        : {
+            ...input.permissions,
+            manageRoles: false,
+            useOwnerAi: false,
+          };
+
+    const payload: Record<string, unknown> = {
+      id: cleanId,
+      name: input.name.trim().slice(0, 64) || cleanId,
+      description: input.description.trim().slice(0, 300),
+      baseRole: cleanId === 'owner' ? 'owner' : input.baseRole,
+      isSystem: existing.exists() ? Boolean(existing.data()?.isSystem) : input.isSystem,
+      priority: Math.max(1, Math.min(100, Math.round(input.priority))),
+      permissions: enforcedPerms,
+      updatedAt: serverTimestamp(),
+      updatedByUid: user.uid,
+    };
+
+    if (existing.exists()) {
+      await updateDoc(roleRef, payload);
+    } else {
+      await setDoc(roleRef, {
+        ...payload,
+        createdAt: serverTimestamp(),
+      });
+    }
+
+    await logStaffActivity(
+      existing.exists() ? 'Updated RBAC Role' : 'Created RBAC Role',
+      `Saved role "${payload.name}" (${cleanId}).`,
+      path,
+      'success'
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteRbacRoleOwner(roleId: string): Promise<void> {
+  const user = auth.currentUser;
+  if (!isUserOwner(user) || !user) {
+    throw new Error('Only the Guild Owner can delete RBAC roles.');
+  }
+  if (['owner', 'admin', 'moderator', 'staff'].includes(roleId)) {
+    throw new Error('Built-in system roles (Owner, Admin, Moderator, Staff) cannot be deleted.');
+  }
+  const path = `rbac_roles/${roleId}`;
+  try {
+    await deleteDoc(doc(db, 'rbac_roles', roleId));
+    await logStaffActivity('Deleted RBAC Role', `Deleted custom role "${roleId}".`, path, 'success');
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function updateUserRoleAndStatus(input: {
+  targetUid: string;
+  staffRole: StaffRole;
+  customRoleId: string | null;
+  disabled: boolean;
+}): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    throw new Error('Verified authentication required.');
+  }
+  const ownerFlag = isUserOwner(user);
+  if (input.staffRole === 'owner') {
+    throw new Error('Owner privileges cannot be granted through user assignment.');
+  }
+  if (!ownerFlag && input.staffRole === 'admin') {
+    throw new Error('Only the Guild Owner can promote or modify Admin accounts.');
+  }
+
+  const userRef = doc(db, 'users', input.targetUid);
+  const path = `users/${input.targetUid}`;
+  try {
+    const snap = await getDoc(userRef);
+    if (!snap.exists()) {
+      throw new Error('User profile not found.');
+    }
+    const existing = snap.data();
+    if (existing.staffRole === 'owner' || existing.email?.toLowerCase() === OWNER_EMAIL) {
+      throw new Error('The primary Owner account cannot be modified or disabled.');
+    }
+
+    const payload: Record<string, unknown> = {
+      staffRole: input.staffRole,
+      disabled: input.disabled,
+      updatedAt: serverTimestamp(),
+      updatedByUid: user.uid,
+    };
+    if (ownerFlag) {
+      payload.customRoleId = input.customRoleId || null;
+    }
+
+    await updateDoc(userRef, payload);
+    await logStaffActivity(
+      'Updated User Access',
+      `Set ${existing.email} -> role: ${input.staffRole}${input.customRoleId ? ` (${input.customRoleId})` : ''}, disabled: ${input.disabled}.`,
+      path,
+      'success'
+    );
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.message.includes('cannot') ||
+        error.message.includes('Only the Guild Owner') ||
+        error.message.includes('not found'))
+    ) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 // --- Owner Website Visual Editor Operations ---
 
 export async function loadSiteDraftOwner(): Promise<SiteDraftRecord> {
   const user = auth.currentUser;
-  if (!isUserOwner(user)) {
-    throw new Error('Only guild owner can access website drafts.');
+  if (!user || !user.emailVerified) {
+    throw new Error('Authorized website editor authentication required.');
   }
   const snap = await getDoc(doc(db, 'site_config_draft', PRIME_FLICK_GUILD_ID));
   if (!snap.exists()) {
@@ -600,8 +1402,8 @@ export async function saveSiteDraftOwner(
   history: SiteVersionSnapshot[]
 ): Promise<void> {
   const user = auth.currentUser;
-  if (!isUserOwner(user) || !user) {
-    throw new Error('Only guild owner can save website drafts.');
+  if (!user || !user.emailVerified) {
+    throw new Error('Authorized website editor authentication required.');
   }
   const path = `site_config_draft/${PRIME_FLICK_GUILD_ID}`;
   try {
@@ -611,7 +1413,7 @@ export async function saveSiteDraftOwner(
       updatedAt: serverTimestamp(),
       updatedByUid: user.uid,
     });
-    await logOwnerActivity('Saved Website Draft', `Draft v${draft.version} saved.`);
+    await logStaffActivity('Saved Website Draft', `Draft v${draft.version} saved.`, path);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -622,8 +1424,8 @@ export async function publishSiteConfigOwner(
   previousHistory: SiteVersionSnapshot[]
 ): Promise<SiteVersionSnapshot[]> {
   const user = auth.currentUser;
-  if (!isUserOwner(user) || !user) {
-    throw new Error('Only guild owner can publish website changes.');
+  if (!user || !user.emailVerified) {
+    throw new Error('Authorized website publisher authentication required.');
   }
 
   const nextVersion = (config.version || 1) + 1;
@@ -661,116 +1463,10 @@ export async function publishSiteConfigOwner(
       10000,
       'Publishing timed out. Please verify network connection.'
     );
-    await logOwnerActivity('Published Website', `Published website version v${nextVersion}.`);
+    await logStaffActivity('Published Website', `Published website version v${nextVersion}.`);
     return nextHistory;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `site_config/${PRIME_FLICK_GUILD_ID}`);
-  }
-}
-
-// --- Guild Member Requests Approval & Rejection ---
-
-export async function approveGuildMemberRequest(
-  requestId: string,
-  overrides?: { uid?: string; ign?: string; level?: number | null; role?: GuildRole }
-): Promise<void> {
-  const user = auth.currentUser;
-  if (!isUserOwner(user) || !user) {
-    throw new Error('Only guild owner (flickblaze7@gmail.com) can approve member requests.');
-  }
-
-  const reqRef = doc(db, 'guild_member_requests', requestId);
-  const path = `guild_member_requests/${requestId}`;
-
-  try {
-    const reqSnap = await getDoc(reqRef);
-    if (!reqSnap.exists()) {
-      throw new Error('Request not found.');
-    }
-    const d = reqSnap.data() as GuildMemberRequest;
-    const finalUid = sanitizeUid(overrides?.uid || d.uid);
-    if (!isValidPlayerUid(finalUid)) {
-      throw new Error('Valid Player UID (5–32 chars) is required before approving.');
-    }
-
-    const existingMember = await getDoc(doc(db, 'guild_members', finalUid));
-    if (existingMember.exists()) {
-      throw new Error(
-        `Player UID ${finalUid} already exists in the Players roster. Duplicate UIDs cannot be created.`
-      );
-    }
-
-    const finalIgn = (overrides?.ign || d.ign).trim().slice(0, 64);
-    if (!finalIgn || finalIgn.toLowerCase() === 'unable to detect') {
-      throw new Error('Valid Player IGN is required before approving.');
-    }
-    const finalLevel = overrides?.level !== undefined ? overrides.level : d.level;
-    const finalRole = overrides?.role ? normalizeRole(overrides.role) : 'Member';
-
-    const memberRef = doc(db, 'guild_members', finalUid);
-    const batch = writeBatch(db);
-
-    batch.set(memberRef, {
-      uid: finalUid,
-      userUid: d.userUid || null,
-      ign: finalIgn,
-      level: finalLevel,
-      totalGlory: d.totalGlory ?? 0,
-      role: finalRole,
-      avatarUrl: sanitizeSafeUrl(d.avatarUrl),
-      characterName: null,
-      status: 'active',
-      verified: true,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-      updatedByUid: user.uid,
-    });
-
-    batch.update(reqRef, {
-      status: 'approved',
-      uid: finalUid,
-      ign: finalIgn,
-      level: finalLevel,
-      decidedAt: serverTimestamp(),
-      decidedByUid: user.uid,
-    });
-    await batch.commit();
-    await logOwnerActivity(
-      'Approved Player Request',
-      `Approved ${finalIgn} (UID: ${finalUid}).`,
-      `guild_members/${finalUid}`
-    );
-  } catch (error) {
-    if (
-      error instanceof Error &&
-      (error.message.includes('already exists') ||
-        error.message.includes('Valid Player'))
-    ) {
-      throw error;
-    }
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
-}
-
-export async function rejectGuildMemberRequest(requestId: string): Promise<void> {
-  const user = auth.currentUser;
-  if (!isUserOwner(user) || !user) {
-    throw new Error('Only guild owner can reject member requests.');
-  }
-  const reqRef = doc(db, 'guild_member_requests', requestId);
-  try {
-    await updateDoc(reqRef, {
-      status: 'rejected',
-      decidedAt: serverTimestamp(),
-      decidedByUid: user.uid,
-    });
-    await logOwnerActivity(
-      'Rejected Player Request',
-      `Marked request ${requestId} rejected.`,
-      `guild_member_requests/${requestId}`
-    );
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `guild_member_requests/${requestId}`);
   }
 }
 
@@ -784,8 +1480,8 @@ export async function saveGuildSettingsOwner(input: {
   updateLeaderboardTimestamp?: boolean;
 }): Promise<void> {
   const user = auth.currentUser;
-  if (!isUserOwner(user) || !user) {
-    throw new Error('Only guild owner (flickblaze7@gmail.com) can update guild settings.');
+  if (!user || !user.emailVerified) {
+    throw new Error('Authorized authentication required to update guild settings.');
   }
 
   const cleanGuildId = sanitizeUid(input.guildId || PRIME_FLICK_GUILD_ID);
@@ -823,16 +1519,17 @@ export async function saveGuildSettingsOwner(input: {
     } else {
       await setDoc(ref, payload);
     }
-    await logOwnerActivity(
+    await logStaffActivity(
       'Updated Guild Info',
-      `ID: ${cleanGuildId}, Level: ${input.guildLevel ?? 'Unset'}, Glory: ${input.guildGlory ?? 'Unset'}`
+      `ID: ${cleanGuildId}, Level: ${input.guildLevel ?? 'Unset'}, Glory: ${input.guildGlory ?? 'Unset'}`,
+      path
     );
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
 
-// --- Player & Leaderboard Owner CRUD ---
+// --- Player & Leaderboard CRUD ---
 
 export async function upsertGuildMemberOwner(input: {
   uid: string;
@@ -844,8 +1541,8 @@ export async function upsertGuildMemberOwner(input: {
   avatarUrl?: string | null;
 }): Promise<void> {
   const user = auth.currentUser;
-  if (!isUserOwner(user) || !user) {
-    throw new Error('Only guild owner can manage guild members.');
+  if (!user || !user.emailVerified) {
+    throw new Error('Authorized staff authentication required.');
   }
   const uid = sanitizeUid(input.uid);
   if (!isValidPlayerUid(uid)) {
@@ -887,7 +1584,7 @@ export async function upsertGuildMemberOwner(input: {
         createdAt: serverTimestamp(),
       });
     }
-    await logOwnerActivity('Saved Player Record', `Updated ${data.ign} (UID: ${uid}).`);
+    await logStaffActivity('Saved Player Record', `Updated ${data.ign} (UID: ${uid}).`, path);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -895,13 +1592,13 @@ export async function upsertGuildMemberOwner(input: {
 
 export async function deleteGuildMemberOwner(uid: string): Promise<void> {
   const user = auth.currentUser;
-  if (!isUserOwner(user) || !user) {
-    throw new Error('Only guild owner can delete members.');
+  if (!user || !user.emailVerified) {
+    throw new Error('Authorized staff authentication required.');
   }
   const cleanUid = sanitizeUid(uid);
   try {
     await deleteDoc(doc(db, 'guild_members', cleanUid));
-    await logOwnerActivity('Deleted Player Record', `Deleted UID: ${cleanUid}.`);
+    await logStaffActivity('Deleted Player Record', `Deleted UID: ${cleanUid}.`, `guild_members/${cleanUid}`);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `guild_members/${cleanUid}`);
   }
@@ -913,8 +1610,8 @@ export async function saveLeaderboardChangesOwner(params: {
   removals: string[];
 }): Promise<void> {
   const user = auth.currentUser;
-  if (!isUserOwner(user) || !user) {
-    throw new Error('Only guild owner can edit leaderboard entries.');
+  if (!user || !user.emailVerified) {
+    throw new Error('Authorized leaderboard editor authentication required.');
   }
 
   const batch = writeBatch(db);
@@ -969,7 +1666,7 @@ export async function saveLeaderboardChangesOwner(params: {
   );
 
   await batch.commit();
-  await logOwnerActivity(
+  await logStaffActivity(
     'Saved Leaderboard Edits',
     `Updated ${params.updates.length}, added ${params.additions.length}, removed ${params.removals.length}.`
   );
@@ -1148,8 +1845,8 @@ export async function testGroqConnection(): Promise<{
   error?: string;
 }> {
   const user = auth.currentUser;
-  if (!isUserOwner(user) || !user) {
-    throw new Error('Only guild owner can test Groq API.');
+  if (!user || !user.emailVerified) {
+    throw new Error('Authorized authentication required to test Groq API.');
   }
 
   const token = await user.getIdToken();
@@ -1162,7 +1859,7 @@ export async function testGroqConnection(): Promise<{
         Authorization: `Bearer ${token}`,
       },
     },
-    10000,
+    12000,
     'Groq API connection check timed out.'
   );
 
@@ -1204,6 +1901,7 @@ export interface HealthProbeItem {
 export async function runDashboardHealthChecksOwner(): Promise<HealthProbeItem[]> {
   const checkedAt = getPakistanTimeString();
   const user = auth.currentUser;
+  const ownerFlag = isUserOwner(user);
   const results: HealthProbeItem[] = [];
 
   // 1. Firebase Connection
@@ -1226,8 +1924,8 @@ export async function runDashboardHealthChecksOwner(): Promise<HealthProbeItem[]
     results.push({
       id: 'auth_status',
       label: 'Authentication Status',
-      status: isUserOwner(user) ? 'healthy' : 'error',
-      detail: `Verified Google session: ${user.email} (Provider: ${tokenRes.signInProvider || 'google.com'})`,
+      status: user.emailVerified ? 'healthy' : 'error',
+      detail: `Verified session: ${user.email} (${ownerFlag ? 'Owner' : 'Staff'}) · Provider: ${tokenRes.signInProvider || 'google.com'}`,
       checkedAt,
     });
   } catch (err) {
@@ -1240,7 +1938,7 @@ export async function runDashboardHealthChecksOwner(): Promise<HealthProbeItem[]
     });
   }
 
-  // 3. Firestore Read/Write Status (real server read + owner doc write probe)
+  // 3. Firestore Read/Write Status
   try {
     const conn = await withTimeout(
       testFirestoreConnection(),
@@ -1248,7 +1946,7 @@ export async function runDashboardHealthChecksOwner(): Promise<HealthProbeItem[]
       'Firestore read timed out'
     );
     if (!conn.ok) throw new Error(conn.error || 'Firestore offline');
-    if (user && isUserOwner(user)) {
+    if (user && ownerFlag) {
       await withTimeout(
         setDoc(
           doc(db, 'admins', user.uid),
@@ -1267,7 +1965,9 @@ export async function runDashboardHealthChecksOwner(): Promise<HealthProbeItem[]
       id: 'firestore_rw',
       label: 'Firestore Read / Write Status',
       status: 'healthy',
-      detail: 'Server read & owner write probe succeeded',
+      detail: ownerFlag
+        ? 'Server read & owner write probe succeeded'
+        : 'Server read probe succeeded',
       checkedAt,
     });
   } catch (err) {
@@ -1280,7 +1980,7 @@ export async function runDashboardHealthChecksOwner(): Promise<HealthProbeItem[]
     });
   }
 
-  // 4. Firebase Storage Status (real upload probe bounded at 3s)
+  // 4. Firebase Storage Status
   if (user) {
     try {
       const probeRef = storageRef(storage, `avatars/${user.uid}/health_probe.txt`);
@@ -1307,40 +2007,42 @@ export async function runDashboardHealthChecksOwner(): Promise<HealthProbeItem[]
     }
   }
 
-  // 5, 6, 7. Groq API Connection, Text Model & Vision Model
-  try {
-    const groqRes = await testGroqConnection();
-    results.push({
-      id: 'groq_api',
-      label: 'Groq API Connection',
-      status: groqRes.success ? 'healthy' : 'error',
-      detail: groqRes.message || 'Connected to api.groq.com',
-      checkedAt,
-    });
-    results.push({
-      id: 'groq_text_model',
-      label: 'Text Model Status',
-      status: groqRes.chatModelStatus === 'active' || groqRes.success ? 'healthy' : 'error',
-      detail: `${groqRes.chatModel || 'openai/gpt-oss-120b'} — ${groqRes.chatModelStatus || 'verified'}`,
-      checkedAt,
-    });
-    results.push({
-      id: 'groq_vision_model',
-      label: 'Vision Model Status',
-      status:
-        groqRes.visionModelStatus === 'active'
-          ? 'healthy'
-          : groqRes.visionModelStatus === 'unavailable_in_list'
-            ? 'warning'
-            : 'error',
-      detail: `${groqRes.visionModel || 'qwen/qwen3.8-27b'} — ${groqRes.visionModelStatus || 'checked'}`,
-      checkedAt,
-    });
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Groq probe failed';
-    results.push({ id: 'groq_api', label: 'Groq API Connection', status: 'error', detail: msg, checkedAt });
-    results.push({ id: 'groq_text_model', label: 'Text Model Status', status: 'error', detail: msg, checkedAt });
-    results.push({ id: 'groq_vision_model', label: 'Vision Model Status', status: 'error', detail: msg, checkedAt });
+  // 5, 6, 7. Groq API Connection, Text Model & Vision Model (Owner only)
+  if (ownerFlag) {
+    try {
+      const groqRes = await testGroqConnection();
+      results.push({
+        id: 'groq_api',
+        label: 'Groq API Connection',
+        status: groqRes.success ? 'healthy' : 'error',
+        detail: groqRes.message || 'Connected to api.groq.com',
+        checkedAt,
+      });
+      results.push({
+        id: 'groq_text_model',
+        label: 'Text Model Status',
+        status: groqRes.chatModelStatus === 'active' || groqRes.success ? 'healthy' : 'error',
+        detail: `${groqRes.chatModel || 'openai/gpt-oss-120b'} — ${groqRes.chatModelStatus || 'verified'}`,
+        checkedAt,
+      });
+      results.push({
+        id: 'groq_vision_model',
+        label: 'Vision Model Status',
+        status:
+          groqRes.visionModelStatus === 'active'
+            ? 'healthy'
+            : groqRes.visionModelStatus === 'unavailable_in_list'
+              ? 'warning'
+              : 'error',
+        detail: `${groqRes.visionModel || 'Groq Vision'} — ${groqRes.visionModelStatus || 'checked'}`,
+        checkedAt,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Groq probe failed';
+      results.push({ id: 'groq_api', label: 'Groq API Connection', status: 'error', detail: msg, checkedAt });
+      results.push({ id: 'groq_text_model', label: 'Text Model Status', status: 'error', detail: msg, checkedAt });
+      results.push({ id: 'groq_vision_model', label: 'Vision Model Status', status: 'error', detail: msg, checkedAt });
+    }
   }
 
   // 8. Website Publishing Status

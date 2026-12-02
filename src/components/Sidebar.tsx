@@ -1,8 +1,10 @@
 import React from 'react';
 import {
+  ClipboardList,
   Disc,
   Home,
   Info,
+  Loader2,
   LogIn,
   LogOut,
   MessageCircle,
@@ -53,8 +55,13 @@ export function Sidebar({
     sidebarOpen,
     setSidebarOpen,
     openDiscordModal,
+    setOnboardingModalOpen,
     user,
+    signingIn,
     isOwner,
+    hasPanelAccess,
+    roleLabel,
+    myMemberRequests,
     signInGoogle,
     requestSignOut,
     siteConfig: liveConfig,
@@ -63,6 +70,7 @@ export function Sidebar({
   const config = previewConfig || liveConfig;
   const currentActivePage = activePreviewPage ?? activePage;
   const accent = config.theme.accentColor || '#DC143C';
+  const latestMyRequest = myMemberRequests[0] || null;
 
   const navigate = (page: NavPage) => {
     if (embeddedPreview && onNavigatePreview) {
@@ -236,14 +244,41 @@ export function Sidebar({
           </button>
         )}
 
-        {isOwner && !embeddedPreview && (
+        {user && !embeddedPreview && !isOwner && (
+          <button
+            type="button"
+            onClick={() => {
+              if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+                setSidebarOpen(false);
+              }
+              setOnboardingModalOpen(true);
+            }}
+            className="w-full min-h-[40px] px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-xs font-medium text-zinc-600 dark:text-[#A1A1AA] hover:bg-zinc-200/60 dark:hover:bg-[#303030] hover:text-zinc-900 dark:hover:text-white transition-colors cursor-pointer text-left"
+          >
+            <span className="flex items-center gap-2.5 truncate">
+              <ClipboardList className="w-4 h-4 shrink-0" style={{ color: accent }} />
+              <span className="truncate">
+                {latestMyRequest ? 'My Application' : 'Verify Membership'}
+              </span>
+            </span>
+            {latestMyRequest && (
+              <span className="px-1.5 py-0.5 rounded bg-zinc-200 dark:bg-[#303030] text-[10px] font-semibold uppercase text-zinc-700 dark:text-zinc-200 shrink-0">
+                {latestMyRequest.status.replace('_', ' ')}
+              </span>
+            )}
+          </button>
+        )}
+
+        {hasPanelAccess && !embeddedPreview && (
           <button
             type="button"
             onClick={() => navigate('admin')}
             className={navItemClass(currentActivePage === 'admin')}
           >
             <ShieldCheck className="w-4 h-4 shrink-0" style={{ color: accent }} />
-            <span className="whitespace-nowrap">Owner Panel</span>
+            <span className="whitespace-nowrap">
+              {isOwner ? 'Owner Panel' : `${roleLabel} Panel`}
+            </span>
           </button>
         )}
 
@@ -255,7 +290,7 @@ export function Sidebar({
                   {user.displayName || user.email || 'Signed In'}
                 </p>
                 <p className="text-[11px] text-zinc-500 dark:text-[#A1A1AA] truncate">
-                  {isOwner ? 'Guild Owner' : 'Member'}
+                  {isOwner ? 'Guild Owner' : roleLabel}
                 </p>
               </div>
               <button
@@ -271,11 +306,18 @@ export function Sidebar({
           ) : (
             <button
               type="button"
+              disabled={signingIn}
               onClick={signInGoogle}
-              className="w-full min-h-[42px] px-3 py-2 rounded-xl flex items-center gap-2.5 text-xs font-medium text-zinc-600 dark:text-[#A1A1AA] hover:bg-zinc-200/60 dark:hover:bg-[#303030] hover:text-zinc-900 dark:hover:text-white transition-colors cursor-pointer"
+              className="w-full min-h-[42px] px-3 py-2 rounded-xl flex items-center gap-2.5 text-xs font-medium text-zinc-600 dark:text-[#A1A1AA] hover:bg-zinc-200/60 dark:hover:bg-[#303030] hover:text-zinc-900 dark:hover:text-white disabled:opacity-60 transition-colors cursor-pointer"
             >
-              <LogIn className="w-4 h-4 shrink-0" />
-              <span className="whitespace-nowrap">Google Sign-In</span>
+              {signingIn ? (
+                <Loader2 className="w-4 h-4 shrink-0 animate-spin" style={{ color: accent }} />
+              ) : (
+                <LogIn className="w-4 h-4 shrink-0" />
+              )}
+              <span className="whitespace-nowrap">
+                {signingIn ? 'Signing in...' : 'Google Sign-In'}
+              </span>
             </button>
           ))}
       </div>

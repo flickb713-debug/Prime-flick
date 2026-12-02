@@ -35,8 +35,97 @@ service cloud.firestore {
         && request.auth.token.email.lower() == 'flickblaze7@gmail.com';
     }
 
+    function userHasProfile() {
+      return isVerifiedUser()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function userProfile() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isActiveStaffMember() {
+      return userHasProfile()
+        && userProfile().disabled == false
+        && userProfile().staffRole in ['admin', 'moderator', 'staff'];
+    }
+
+    function hasRoleDocPerm(perm) {
+      return (
+        exists(/databases/$(database)/documents/rbac_roles/$(userProfile().staffRole))
+        && !(userProfile().customRoleId is string && userProfile().customRoleId.size() >= 1)
+        && get(/databases/$(database)/documents/rbac_roles/$(userProfile().staffRole)).data.permissions[perm] == true
+      ) || (
+        userProfile().customRoleId is string
+        && userProfile().customRoleId.size() >= 1
+        && exists(/databases/$(database)/documents/rbac_roles/$(userProfile().customRoleId))
+        && get(/databases/$(database)/documents/rbac_roles/$(userProfile().customRoleId)).data.permissions[perm] == true
+      ) || (
+        !exists(/databases/$(database)/documents/rbac_roles/$(userProfile().staffRole))
+        && !(userProfile().customRoleId is string && userProfile().customRoleId.size() >= 1)
+        && (
+          (userProfile().staffRole == 'admin' && perm in ['accessPanel', 'reviewApplications', 'decideApplications', 'managePlayers', 'manageLeaderboard', 'manageGuildInfo', 'manageWebsite', 'viewHealth', 'manageUsers'])
+          || (userProfile().staffRole == 'moderator' && perm in ['accessPanel', 'reviewApplications', 'decideApplications', 'managePlayers', 'viewHealth'])
+          || (userProfile().staffRole == 'staff' && perm in ['accessPanel', 'reviewApplications', 'viewHealth'])
+        )
+      );
+    }
+
+    function hasPermission(perm) {
+      return isOwner() || (isActiveStaffMember() && hasRoleDocPerm(perm));
+    }
+
     function isSafeMediaUrl(url) {
       return url is string && url.size() <= 500000 && url.matches('^(https://|data:image/|/src/assets/|/logos/).*');
+    }
+
+    function isValidUserProfile(data, userUid) {
+      return isValidId(userUid)
+        && data.keys().hasAll(['uid', 'email', 'staffRole', 'disabled', 'createdAt', 'lastLoginAt', 'updatedAt', 'updatedByUid'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'staffRole', 'customRoleId', 'disabled', 'createdAt', 'lastLoginAt', 'updatedAt', 'updatedByUid'])
+        && data.uid == userUid
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 128
+        && (!('displayName' in data) || data.displayName == null || (data.displayName is string && data.displayName.size() <= 128))
+        && (!('photoURL' in data) || data.photoURL == null || isSafeMediaUrl(data.photoURL))
+        && data.staffRole in ['owner', 'admin', 'moderator', 'staff', 'member']
+        && (!('customRoleId' in data) || data.customRoleId == null || (isValidId(data.customRoleId) && data.customRoleId.size() <= 64))
+        && data.disabled is bool
+        && data.updatedAt == request.time
+        && data.lastLoginAt is timestamp
+        && data.updatedByUid == request.auth.uid;
+    }
+
+    function isValidRbacPermissions(perms) {
+      return perms is map
+        && perms.keys().hasAll(['accessPanel', 'reviewApplications', 'decideApplications', 'managePlayers', 'manageLeaderboard', 'manageGuildInfo', 'manageWebsite', 'useOwnerAi', 'viewHealth', 'manageUsers', 'manageRoles'])
+        && perms.keys().hasOnly(['accessPanel', 'reviewApplications', 'decideApplications', 'managePlayers', 'manageLeaderboard', 'manageGuildInfo', 'manageWebsite', 'useOwnerAi', 'viewHealth', 'manageUsers', 'manageRoles'])
+        && perms.accessPanel is bool
+        && perms.reviewApplications is bool
+        && perms.decideApplications is bool
+        && perms.managePlayers is bool
+        && perms.manageLeaderboard is bool
+        && perms.manageGuildInfo is bool
+        && perms.manageWebsite is bool
+        && perms.useOwnerAi is bool
+        && perms.viewHealth is bool
+        && perms.manageUsers is bool
+        && perms.manageRoles is bool;
+    }
+
+    function isValidRbacRole(data, roleId) {
+      return isValidId(roleId)
+        && roleId.size() <= 64
+        && data.keys().hasAll(['id', 'name', 'baseRole', 'isSystem', 'priority', 'permissions', 'updatedAt', 'updatedByUid'])
+        && data.keys().hasOnly(['id', 'name', 'description', 'baseRole', 'isSystem', 'priority', 'permissions', 'createdAt', 'updatedAt', 'updatedByUid'])
+        && data.id == roleId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 64
+        && (!('description' in data) || (data.description is string && data.description.size() <= 300))
+        && data.baseRole in ['owner', 'admin', 'moderator', 'staff']
+        && data.isSystem is bool
+        && (data.priority is int || data.priority is float) && data.priority >= 1 && data.priority <= 100
+        && isValidRbacPermissions(data.permissions)
+        && data.updatedAt == request.time
+        && data.updatedByUid == request.auth.uid;
     }
 
     function isValidMemberSelfRegistration(data, memberUid) {
@@ -78,10 +167,10 @@ service cloud.firestore {
         && (!('characterName' in data) || data.characterName == null || (data.characterName is string && data.characterName.size() <= 64));
     }
 
-    function isValidMemberRequest(data, reqId) {
+    function isValidMemberRequestCreate(data, reqId) {
       return isValidId(reqId)
         && data.keys().hasAll(['id', 'userUid', 'uid', 'ign', 'status', 'createdAt'])
-        && data.keys().hasOnly(['id', 'userUid', 'userEmail', 'uid', 'ign', 'level', 'totalGlory', 'avatarUrl', 'reason', 'status', 'createdAt'])
+        && data.keys().hasOnly(['id', 'userUid', 'userEmail', 'uid', 'ign', 'level', 'totalGlory', 'avatarUrl', 'reason', 'notes', 'targetRole', 'status', 'seen', 'history', 'createdAt', 'updatedAt', 'updatedByUid'])
         && data.id == reqId
         && data.userUid == request.auth.uid
         && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 32
@@ -89,22 +178,50 @@ service cloud.firestore {
         && data.status == 'pending'
         && data.totalGlory == 0
         && data.createdAt == request.time
+        && (!('seen' in data) || data.seen == false)
         && (!('level' in data) || data.level == null || data.level is int || data.level is float)
         && (!('avatarUrl' in data) || data.avatarUrl == null || isSafeMediaUrl(data.avatarUrl))
         && (!('reason' in data) || data.reason == null || (data.reason is string && data.reason.size() <= 200))
-        && (!('userEmail' in data) || data.userEmail == null || (data.userEmail is string && data.userEmail.size() <= 128));
+        && (!('notes' in data) || data.notes == null || (data.notes is string && data.notes.size() <= 500))
+        && (!('targetRole' in data) || data.targetRole == null || data.targetRole in ['Leader', 'Acting Leader', 'Officer', 'Elder', 'Member'])
+        && (!('userEmail' in data) || data.userEmail == null || (data.userEmail is string && data.userEmail.size() <= 128))
+        && (!('history' in data) || (data.history is list && data.history.size() <= 25 && (data.history.size() == 0 || data.history[0] is map)))
+        && (!('updatedByUid' in data) || data.updatedByUid == request.auth.uid);
+    }
+
+    function isValidMemberRequestUpdate(data, reqId) {
+      return isValidId(reqId)
+        && data.keys().hasAll(['id', 'userUid', 'uid', 'ign', 'status', 'createdAt'])
+        && data.keys().hasOnly(['id', 'userUid', 'userEmail', 'uid', 'ign', 'level', 'totalGlory', 'avatarUrl', 'reason', 'notes', 'targetRole', 'status', 'seen', 'seenAt', 'seenByUid', 'decidedAt', 'decidedByUid', 'history', 'createdAt', 'updatedAt', 'updatedByUid'])
+        && data.id == reqId
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 32
+        && data.ign is string && data.ign.size() >= 1 && data.ign.size() <= 64
+        && data.status in ['pending', 'under_review', 'approved', 'rejected', 'cancelled']
+        && (!('seen' in data) || data.seen is bool)
+        && (!('seenByUid' in data) || data.seenByUid == null || (data.seenByUid is string && data.seenByUid.size() <= 128))
+        && (!('decidedByUid' in data) || data.decidedByUid == null || (data.decidedByUid is string && data.decidedByUid.size() <= 128))
+        && (!('updatedByUid' in data) || data.updatedByUid == null || data.updatedByUid == request.auth.uid)
+        && (!('updatedAt' in data) || data.updatedAt == request.time)
+        && (!('level' in data) || data.level == null || data.level is int || data.level is float)
+        && (!('avatarUrl' in data) || data.avatarUrl == null || isSafeMediaUrl(data.avatarUrl))
+        && (!('reason' in data) || data.reason == null || (data.reason is string && data.reason.size() <= 200))
+        && (!('notes' in data) || data.notes == null || (data.notes is string && data.notes.size() <= 500))
+        && (!('targetRole' in data) || data.targetRole == null || data.targetRole in ['Leader', 'Acting Leader', 'Officer', 'Elder', 'Member'])
+        && (!('userEmail' in data) || data.userEmail == null || (data.userEmail is string && data.userEmail.size() <= 128))
+        && (!('history' in data) || (data.history is list && data.history.size() <= 25 && (data.history.size() == 0 || data.history[0] is map)));
     }
 
     function isValidActivityLog(data, logId) {
       return isValidId(logId)
         && data.keys().hasAll(['id', 'action', 'actorEmail', 'createdAt'])
-        && data.keys().hasOnly(['id', 'action', 'detail', 'actorEmail', 'actorUid', 'target', 'result', 'createdAt'])
+        && data.keys().hasOnly(['id', 'action', 'detail', 'actorEmail', 'actorUid', 'actorRole', 'target', 'result', 'createdAt'])
         && data.id == logId
         && data.action is string && data.action.size() >= 1 && data.action.size() <= 128
-        && data.actorEmail is string && data.actorEmail.lower() == 'flickblaze7@gmail.com'
+        && data.actorEmail is string && data.actorEmail.size() >= 3 && data.actorEmail.size() <= 128
         && data.createdAt == request.time
         && (!('detail' in data) || (data.detail is string && data.detail.size() <= 500))
-        && (!('actorUid' in data) || (data.actorUid is string && data.actorUid.size() <= 128))
+        && (!('actorUid' in data) || data.actorUid == request.auth.uid)
+        && (!('actorRole' in data) || (data.actorRole is string && data.actorRole.size() <= 64))
         && (!('target' in data) || (data.target is string && data.target.size() <= 128))
         && (!('result' in data) || data.result in ['success', 'error', 'blocked']);
     }
@@ -122,34 +239,98 @@ service cloud.firestore {
 
     match /guild_settings/{guildId} {
       allow read: if true;
-      allow write: if isOwner();
+      allow write: if hasPermission('manageGuildInfo') || hasPermission('manageLeaderboard');
     }
 
     match /site_config/{configId} {
       allow read: if true;
-      allow write: if isOwner();
+      allow write: if hasPermission('manageWebsite');
     }
 
     match /site_config_draft/{configId} {
-      allow read, write: if isOwner();
+      allow read, write: if hasPermission('manageWebsite');
     }
 
     match /guild_members/{uid} {
       allow read: if true;
-      allow create: if (isOwner() && isValidMemberOwnerWrite(incoming(), uid) && incoming().createdAt == request.time)
+      allow create: if ((hasPermission('managePlayers') || hasPermission('decideApplications') || hasPermission('manageLeaderboard')) && isValidMemberOwnerWrite(incoming(), uid) && incoming().createdAt == request.time)
         || (isVerifiedUser() && isValidMemberSelfRegistration(incoming(), uid));
-      allow update: if isOwner()
-        && isValidMemberOwnerWrite(incoming(), uid)
+      allow update: if isValidMemberOwnerWrite(incoming(), uid)
         && incoming().uid == existing().uid
-        && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt);
-      allow delete: if isOwner();
+        && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
+        && (
+          hasPermission('managePlayers')
+          || (hasPermission('manageLeaderboard') && incoming().diff(existing()).affectedKeys().hasOnly(['totalGlory', 'updatedAt', 'updatedByUid']))
+        );
+      allow delete: if hasPermission('managePlayers') || hasPermission('manageLeaderboard');
     }
 
     match /guild_member_requests/{requestId} {
-      allow get: if isVerifiedUser() && isValidId(requestId) && (existing().userUid == request.auth.uid || isOwner());
-      allow list: if isOwner() || (isVerifiedUser() && existing().userUid == request.auth.uid);
-      allow create: if isVerifiedUser() && isValidMemberRequest(incoming(), requestId);
-      allow update, delete: if isOwner();
+      allow get: if isVerifiedUser() && isValidId(requestId) && (existing().userUid == request.auth.uid || hasPermission('reviewApplications'));
+      allow list: if hasPermission('reviewApplications') || (isVerifiedUser() && existing().userUid == request.auth.uid);
+      allow create: if isVerifiedUser() && isValidMemberRequestCreate(incoming(), requestId);
+      allow update: if isVerifiedUser()
+        && isValidMemberRequestUpdate(incoming(), requestId)
+        && incoming().id == existing().id
+        && incoming().userUid == existing().userUid
+        && incoming().createdAt == existing().createdAt
+        && (
+          isOwner()
+          || (hasPermission('decideApplications') && existing().status in ['pending', 'under_review'])
+          || (hasPermission('reviewApplications')
+              && existing().status in ['pending', 'under_review']
+              && incoming().status in ['pending', 'under_review']
+              && incoming().diff(existing()).affectedKeys().hasOnly(['uid', 'ign', 'level', 'targetRole', 'notes', 'status', 'seen', 'seenAt', 'seenByUid', 'history', 'updatedAt', 'updatedByUid']))
+          || (existing().userUid == request.auth.uid
+              && existing().status in ['pending', 'under_review']
+              && incoming().status == 'cancelled'
+              && incoming().decidedByUid == request.auth.uid
+              && incoming().decidedAt == request.time
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'decidedAt', 'decidedByUid', 'history', 'updatedAt', 'updatedByUid']))
+        );
+      allow delete: if isOwner();
+    }
+
+    match /users/{userUid} {
+      allow get: if isVerifiedUser() && isValidId(userUid) && (request.auth.uid == userUid || hasPermission('manageUsers'));
+      allow list: if hasPermission('manageUsers');
+      allow create: if isVerifiedUser()
+        && isValidUserProfile(incoming(), userUid)
+        && incoming().createdAt == request.time
+        && (
+          (isOwner() && (incoming().staffRole != 'owner' || userUid == request.auth.uid))
+          || (userUid == request.auth.uid
+              && incoming().staffRole == 'member'
+              && (!('customRoleId' in incoming()) || incoming().customRoleId == null)
+              && incoming().disabled == false)
+        );
+      allow update: if isVerifiedUser()
+        && isValidUserProfile(incoming(), userUid)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && (
+          (isOwner() && (incoming().staffRole != 'owner' || userUid == request.auth.uid))
+          || (hasPermission('manageUsers')
+              && userUid != request.auth.uid
+              && existing().staffRole in ['moderator', 'staff', 'member']
+              && incoming().staffRole in ['moderator', 'staff', 'member']
+              && (!('customRoleId' in incoming()) || incoming().customRoleId == null)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['staffRole', 'disabled', 'updatedAt', 'updatedByUid']))
+          || (userUid == request.auth.uid
+              && incoming().staffRole == existing().staffRole
+              && ((!('customRoleId' in incoming()) && !('customRoleId' in existing())) || incoming().customRoleId == existing().customRoleId)
+              && incoming().disabled == existing().disabled
+              && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'photoURL', 'lastLoginAt', 'updatedAt', 'updatedByUid']))
+        );
+      allow delete: if isOwner() && isValidId(userUid) && userUid != request.auth.uid;
+    }
+
+    match /rbac_roles/{roleId} {
+      allow get: if isVerifiedUser() && isValidId(roleId);
+      allow list: if hasPermission('accessPanel');
+      allow create: if isOwner() && isValidRbacRole(incoming(), roleId) && incoming().createdAt == request.time;
+      allow update: if isOwner() && isValidRbacRole(incoming(), roleId) && incoming().id == existing().id && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt);
+      allow delete: if isOwner() && isValidId(roleId) && !(roleId in ['owner', 'admin', 'moderator', 'staff']);
     }
 
     match /owner_chat/{messageId} {
@@ -159,8 +340,8 @@ service cloud.firestore {
     }
 
     match /activity_logs/{logId} {
-      allow read: if isOwner();
-      allow create: if isOwner() && isValidActivityLog(incoming(), logId);
+      allow read: if hasPermission('viewHealth');
+      allow create: if hasPermission('accessPanel') && isValidActivityLog(incoming(), logId);
       allow update, delete: if false;
     }
 

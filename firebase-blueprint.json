@@ -152,7 +152,7 @@
     },
     "GuildMemberRequest": {
       "title": "GuildMemberRequest",
-      "description": "Member submission pending owner review.",
+      "description": "Member submission and application lifecycle tracked across pending, under_review, approved, rejected, and cancelled.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128 },
@@ -164,15 +164,66 @@
         "totalGlory": { "type": "number" },
         "avatarUrl": { "type": "string", "maxLength": 500000 },
         "reason": { "type": "string", "maxLength": 200 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "targetRole": { "type": "string", "enum": ["Leader", "Acting Leader", "Officer", "Elder", "Member"] },
         "status": {
           "type": "string",
-          "enum": ["pending", "approved", "rejected"]
+          "enum": ["pending", "under_review", "approved", "rejected", "cancelled"]
         },
+        "seen": { "type": "boolean" },
+        "seenAt": { "type": "string" },
+        "seenByUid": { "type": "string", "maxLength": 128 },
         "decidedAt": { "type": "string" },
         "decidedByUid": { "type": "string", "maxLength": 128 },
-        "createdAt": { "type": "string" }
+        "history": { "type": "array" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" },
+        "updatedByUid": { "type": "string", "maxLength": 128 }
       },
       "required": ["id", "userUid", "uid", "ign", "status", "createdAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user directory profile with strict anti-escalation RBAC assignment.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 128 },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "staffRole": {
+          "type": "string",
+          "enum": ["owner", "admin", "moderator", "staff", "member"]
+        },
+        "customRoleId": { "type": "string", "maxLength": 64 },
+        "disabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "lastLoginAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedByUid": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["uid", "email", "staffRole", "disabled", "createdAt", "updatedAt", "updatedByUid"]
+    },
+    "RbacRole": {
+      "title": "RbacRole",
+      "description": "Owner-managed role and permission definitions for Owner, Admin, Moderator, Staff, and custom roles.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "description": { "type": "string", "maxLength": 300 },
+        "baseRole": {
+          "type": "string",
+          "enum": ["owner", "admin", "moderator", "staff"]
+        },
+        "isSystem": { "type": "boolean" },
+        "priority": { "type": "number" },
+        "permissions": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedByUid": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "name", "baseRole", "isSystem", "priority", "permissions", "updatedAt", "updatedByUid"]
     },
     "OwnerChatMessage": {
       "title": "OwnerChatMessage",
@@ -192,7 +243,7 @@
     },
     "ActivityLog": {
       "title": "ActivityLog",
-      "description": "Owner panel audit log entries.",
+      "description": "Administrative panel audit log entries.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128 },
@@ -200,6 +251,7 @@
         "detail": { "type": "string", "maxLength": 500 },
         "actorEmail": { "type": "string", "maxLength": 128 },
         "actorUid": { "type": "string", "maxLength": 128 },
+        "actorRole": { "type": "string", "maxLength": 64 },
         "target": { "type": "string", "maxLength": 128 },
         "result": {
           "type": "string",
@@ -240,7 +292,15 @@
     },
     "/guild_member_requests/{requestId}": {
       "schema": { "$ref": "#/entities/GuildMemberRequest" },
-      "description": "Pending member join requests."
+      "description": "Player join requests and verification workflow."
+    },
+    "/users/{userUid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Authenticated user profiles and RBAC role assignments."
+    },
+    "/rbac_roles/{roleId}": {
+      "schema": { "$ref": "#/entities/RbacRole" },
+      "description": "Owner-managed RBAC roles and permission matrices."
     },
     "/owner_chat/{messageId}": {
       "schema": { "$ref": "#/entities/OwnerChatMessage" },
@@ -248,7 +308,7 @@
     },
     "/activity_logs/{logId}": {
       "schema": { "$ref": "#/entities/ActivityLog" },
-      "description": "Owner audit logs."
+      "description": "Administrative audit logs."
     },
     "/admins/{adminUid}": {
       "schema": { "$ref": "#/entities/AdminUser" },

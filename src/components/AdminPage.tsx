@@ -1,10 +1,12 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertCircle,
   ArrowLeft,
   CheckCircle2,
   Edit3,
+  KeyRound,
+  Loader2,
   Lock,
   Menu,
   MessageSquare,
@@ -12,6 +14,7 @@ import {
   Shield,
   Trophy,
   UserCheck,
+  UserCog,
   Users,
   X,
 } from 'lucide-react';
@@ -25,6 +28,8 @@ import { LeaderboardEditView } from './owner/LeaderboardEditView';
 import { OwnerChatView } from './owner/OwnerChatView';
 import { PlayerManagementView } from './owner/PlayerManagementView';
 import { PlayerRequestsView } from './owner/PlayerRequestsView';
+import { RoleManagementView } from './owner/RoleManagementView';
+import { UserManagementView } from './owner/UserManagementView';
 import { WebsiteAppearanceView } from './owner/WebsiteAppearanceView';
 
 type OwnerDestId =
@@ -36,7 +41,9 @@ type OwnerDestId =
   | 'guild_info_edit'
   | 'dashboard_health'
   | 'website_appearance'
-  | 'player_management';
+  | 'player_management'
+  | 'user_management'
+  | 'role_management';
 
 interface OwnerMenuItem {
   id: OwnerDestId;
@@ -48,19 +55,26 @@ const OWNER_MENU_ITEMS: OwnerMenuItem[] = [
   { id: 'back', label: '← Back', icon: ArrowLeft },
   { id: 'chat', label: 'Chat with AI', icon: MessageSquare },
   { id: 'website_edit', label: 'Website Edit', icon: Edit3 },
-  { id: 'player_requests', label: 'Player Accept Requests', icon: UserCheck },
+  { id: 'player_requests', label: 'Applications Queue', icon: UserCheck },
   { id: 'leaderboard_edit', label: 'Leaderboard Edit', icon: Trophy },
   { id: 'guild_info_edit', label: 'Guild Info Edit', icon: Shield },
   { id: 'dashboard_health', label: 'Dashboard Health', icon: Activity },
   { id: 'website_appearance', label: 'Website Appearance', icon: Palette },
   { id: 'player_management', label: 'Player Management', icon: Users },
+  { id: 'user_management', label: 'User & Staff Access', icon: UserCog },
+  { id: 'role_management', label: 'Roles & Permissions', icon: KeyRound },
 ];
 
 export function AdminPage() {
   const {
     user,
     authReady,
+    signingIn,
     isOwner,
+    hasPanelAccess,
+    roleLabel,
+    permissions,
+    userProfile,
     ownerPermissionError,
     signInGoogle,
     requestSignOut,
@@ -82,8 +96,40 @@ export function AdminPage() {
   const [appearanceDirty, setAppearanceDirty] = useState(false);
   const [pendingNavDest, setPendingNavDest] = useState<OwnerDestId | null>(null);
 
-  const pendingRequestCount = useMemo(
-    () => guildMemberRequests.filter((r) => r.status === 'pending').length,
+  const visibleMenuItems = useMemo(() => {
+    return OWNER_MENU_ITEMS.filter((item) => {
+      if (item.id === 'back') return true;
+      if (item.id === 'chat') return isOwner && permissions.useOwnerAi;
+      if (item.id === 'website_edit' || item.id === 'website_appearance') {
+        return isOwner || permissions.manageWebsite;
+      }
+      if (item.id === 'player_requests') return isOwner || permissions.reviewApplications;
+      if (item.id === 'leaderboard_edit') return isOwner || permissions.manageLeaderboard;
+      if (item.id === 'guild_info_edit') return isOwner || permissions.manageGuildInfo;
+      if (item.id === 'dashboard_health') return isOwner || permissions.viewHealth;
+      if (item.id === 'player_management') return isOwner || permissions.managePlayers;
+      if (item.id === 'user_management') return isOwner || permissions.manageUsers;
+      if (item.id === 'role_management') return isOwner && permissions.manageRoles;
+      return false;
+    });
+  }, [isOwner, permissions]);
+
+  // Auto-select first permitted destination if currentDest isn't allowed for this role
+  useEffect(() => {
+    if (!hasPanelAccess) return;
+    const allowed = visibleMenuItems.some((m) => m.id === currentDest && m.id !== 'back');
+    if (!allowed) {
+      const firstPermitted = visibleMenuItems.find((m) => m.id !== 'back');
+      if (firstPermitted) {
+        setCurrentDest(firstPermitted.id);
+      }
+    }
+  }, [hasPanelAccess, visibleMenuItems, currentDest]);
+
+  const activeQueueCount = useMemo(
+    () =>
+      guildMemberRequests.filter((r) => r.status === 'pending' || r.status === 'under_review')
+        .length,
     [guildMemberRequests]
   );
 
@@ -127,7 +173,7 @@ export function AdminPage() {
             <Shield className="w-6 h-6 animate-pulse" />
           </div>
           <div className="space-y-1.5">
-            <h2 className="text-lg font-bold text-white">Verifying Owner Session</h2>
+            <h2 className="text-lg font-bold text-white">Verifying Session Permissions</h2>
             <p className="text-xs text-[#A1A1AA]">
               Waiting for Firebase Authentication before loading protected guild data...
             </p>
@@ -137,7 +183,8 @@ export function AdminPage() {
     );
   }
 
-  if (!user || !isOwner) {
+  if (!user || !hasPanelAccess) {
+    const isDisabled = Boolean(user && userProfile?.disabled && !isOwner);
     return (
       <div className="min-h-screen flex items-center justify-center p-4 bg-[#212121]">
         <div className="rounded-2xl bg-[#303030] border border-[#3A3A3A] p-8 sm:p-10 text-center space-y-6 shadow-2xl max-w-lg w-full">
@@ -145,11 +192,13 @@ export function AdminPage() {
             <Lock className="w-8 h-8" />
           </div>
           <div className="space-y-2">
-            <h2 className="text-2xl font-bold text-white">PRIME FLICK Owner Panel</h2>
+            <h2 className="text-2xl font-bold text-white">PRIME FLICK Management Panel</h2>
             <p className="text-sm text-[#A1A1AA] leading-relaxed">
-              {user
-                ? `Signed in as ${user.email}, which is not authorized. Only ${OWNER_EMAIL} can access Owner controls.`
-                : `Sign in with Google using the authorized owner account (${OWNER_EMAIL}) to manage PRIME FLICK.`}
+              {isDisabled
+                ? `Access for ${user?.email} has been disabled by the Guild Owner.`
+                : user
+                  ? `Signed in as ${user.email} (${roleLabel}), which does not have panel access. Contact Owner (${OWNER_EMAIL}) to request Staff, Moderator, or Admin permissions.`
+                  : `Sign in with Google using an authorized Staff, Moderator, Admin, or Owner account (${OWNER_EMAIL}) to manage PRIME FLICK.`}
             </p>
           </div>
           <div className="flex flex-wrap gap-3 justify-center">
@@ -163,10 +212,12 @@ export function AdminPage() {
             {!user ? (
               <button
                 type="button"
+                disabled={signingIn}
                 onClick={signInGoogle}
-                className="min-h-[42px] px-6 rounded-xl bg-[#DC143C] hover:bg-[#b91032] text-white text-xs font-semibold cursor-pointer"
+                className="min-h-[42px] px-6 rounded-xl bg-[#DC143C] hover:bg-[#b91032] disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-2 cursor-pointer"
               >
-                Sign In with Google
+                {signingIn && <Loader2 className="w-4 h-4 animate-spin" />}
+                <span>{signingIn ? 'Signing In...' : 'Sign In with Google'}</span>
               </button>
             ) : (
               <button
@@ -183,7 +234,7 @@ export function AdminPage() {
     );
   }
 
-  const activeItem = OWNER_MENU_ITEMS.find((i) => i.id === currentDest);
+  const activeItem = visibleMenuItems.find((i) => i.id === currentDest);
 
   return (
     <div className="min-h-screen bg-[#212121] text-white flex">
@@ -196,9 +247,9 @@ export function AdminPage() {
         />
       )}
 
-      {/* Three-Line Owner Menu Sidebar (EXACT 9 items) */}
+      {/* Role-Filtered Management Sidebar */}
       <aside
-        aria-label="Owner Panel Menu"
+        aria-label="Management Panel Menu"
         className={`fixed lg:static inset-y-0 left-0 z-50 bg-[#171717] border-r border-[#3A3A3A] flex flex-col shrink-0 transition-all duration-200 overflow-hidden ${
           sidebarOpen
             ? 'w-72 translate-x-0'
@@ -211,12 +262,14 @@ export function AdminPage() {
               <div className="text-[10px] font-mono uppercase tracking-widest text-[#DC143C] font-bold">
                 PRIME FLICK
               </div>
-              <div className="text-sm font-bold text-white truncate">Owner Panel</div>
+              <div className="text-sm font-bold text-white truncate">
+                {isOwner ? 'Owner Panel' : `${roleLabel} Panel`}
+              </div>
             </div>
             <button
               type="button"
               onClick={() => setSidebarOpen(false)}
-              aria-label="Close owner menu"
+              aria-label="Close panel menu"
               className="p-2 rounded-xl text-[#A1A1AA] hover:text-white hover:bg-[#303030] cursor-pointer"
             >
               <X className="w-4 h-4" />
@@ -224,7 +277,7 @@ export function AdminPage() {
           </div>
 
           <nav className="flex-1 overflow-y-auto p-3 space-y-1.5">
-            {OWNER_MENU_ITEMS.map((item) => {
+            {visibleMenuItems.map((item) => {
               const Icon = item.icon;
               const isActive = currentDest === item.id;
               return (
@@ -242,13 +295,13 @@ export function AdminPage() {
                     <Icon className="w-4 h-4 shrink-0" />
                     <span className="truncate">{item.label}</span>
                   </span>
-                  {item.id === 'player_requests' && pendingRequestCount > 0 && (
+                  {item.id === 'player_requests' && activeQueueCount > 0 && (
                     <span
                       className={`px-2 py-0.5 rounded-md text-[10px] font-bold font-mono-tabular ${
                         isActive ? 'bg-white text-[#DC143C]' : 'bg-[#DC143C] text-white'
                       }`}
                     >
-                      {pendingRequestCount}
+                      {activeQueueCount}
                     </span>
                   )}
                 </button>
@@ -258,7 +311,7 @@ export function AdminPage() {
 
           <div className="p-3 border-t border-[#3A3A3A] text-[11px] text-[#A1A1AA] space-y-2">
             <div className="px-2 truncate">
-              Owner: <span className="text-white font-medium">{OWNER_EMAIL}</span>
+              {roleLabel}: <span className="text-white font-medium">{user.email}</span>
             </div>
             <button
               type="button"
@@ -271,21 +324,24 @@ export function AdminPage() {
         </div>
       </aside>
 
-      {/* Main Owner Workspace */}
+      {/* Main Workspace */}
       <main className="flex-1 min-w-0 flex flex-col min-h-screen">
         <header className="h-14 px-4 sm:px-6 bg-[#171717] border-b border-[#3A3A3A] flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setSidebarOpen((s) => !s)}
-              aria-label="Toggle three-line owner menu"
+              aria-label="Toggle panel menu"
               className="min-w-[40px] min-h-[40px] rounded-xl bg-[#212121] border border-[#3A3A3A] hover:border-[#DC143C] flex items-center justify-center text-white cursor-pointer shrink-0"
             >
               <Menu className="w-4 h-4" />
             </button>
             <h1 className="text-sm sm:text-base font-bold text-white truncate">
-              {activeItem?.label || 'Owner Panel'}
+              {activeItem?.label || `${roleLabel} Panel`}
             </h1>
+            <span className="hidden sm:inline-flex px-2 py-0.5 rounded bg-[#212121] border border-[#3A3A3A] text-[10px] font-mono text-[#A1A1AA]">
+              {roleLabel}
+            </span>
           </div>
 
           <button
@@ -345,44 +401,54 @@ export function AdminPage() {
         )}
 
         <div className="flex-1 p-4 sm:p-6">
-          {currentDest === 'chat' && <OwnerChatView />}
+          {currentDest === 'chat' && isOwner && <OwnerChatView />}
 
-          {currentDest === 'website_edit' && (
+          {currentDest === 'website_edit' && (isOwner || permissions.manageWebsite) && (
             <VisualSiteEditor
               initialTarget="section:hero-showcase"
               onDirtyChange={setEditorDirty}
             />
           )}
 
-          {currentDest === 'player_requests' && (
+          {currentDest === 'player_requests' && (isOwner || permissions.reviewApplications) && (
             <PlayerRequestsView onFeedback={setFeedback} />
           )}
 
-          {currentDest === 'leaderboard_edit' && (
+          {currentDest === 'leaderboard_edit' && (isOwner || permissions.manageLeaderboard) && (
             <LeaderboardEditView
               onDirtyChange={setLeaderboardDirty}
               onFeedback={setFeedback}
             />
           )}
 
-          {currentDest === 'guild_info_edit' && (
+          {currentDest === 'guild_info_edit' && (isOwner || permissions.manageGuildInfo) && (
             <GuildInfoEditView
               onDirtyChange={setGuildInfoDirty}
               onFeedback={setFeedback}
             />
           )}
 
-          {currentDest === 'dashboard_health' && <DashboardHealthView />}
+          {currentDest === 'dashboard_health' && (isOwner || permissions.viewHealth) && (
+            <DashboardHealthView />
+          )}
 
-          {currentDest === 'website_appearance' && (
+          {currentDest === 'website_appearance' && (isOwner || permissions.manageWebsite) && (
             <WebsiteAppearanceView
               onDirtyChange={setAppearanceDirty}
               onFeedback={setFeedback}
             />
           )}
 
-          {currentDest === 'player_management' && (
+          {currentDest === 'player_management' && (isOwner || permissions.managePlayers) && (
             <PlayerManagementView onFeedback={setFeedback} />
+          )}
+
+          {currentDest === 'user_management' && (isOwner || permissions.manageUsers) && (
+            <UserManagementView onFeedback={setFeedback} />
+          )}
+
+          {currentDest === 'role_management' && isOwner && permissions.manageRoles && (
+            <RoleManagementView onFeedback={setFeedback} />
           )}
         </div>
       </main>

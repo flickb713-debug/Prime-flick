@@ -1,5 +1,5 @@
 import React from 'react';
-import { Menu, Moon, ShieldAlert, Sun } from 'lucide-react';
+import { Loader2, Menu, Moon, ShieldAlert, Sun } from 'lucide-react';
 import { AboutPage } from './components/AboutPage';
 import { AdminPage } from './components/AdminPage';
 import { DiscordComingSoonModal } from './components/DiscordComingSoonModal';
@@ -26,12 +26,14 @@ function PrimeFlickShell() {
     authError,
     siteConfig,
     isOwner,
+    hasPanelAccess,
+    signingIn,
     signInGoogle,
     user,
   } = useGuild();
 
   const isAdminView = activePage === 'admin';
-  const showMaintenance = siteConfig.maintenanceMode && !isOwner && !isAdminView;
+  const showMaintenance = siteConfig.maintenanceMode && !isOwner && !hasPanelAccess && !isAdminView;
 
   return (
     <div
@@ -122,10 +124,12 @@ function PrimeFlickShell() {
                 {!user && (
                   <button
                     type="button"
+                    disabled={signingIn}
                     onClick={signInGoogle}
-                    className="min-h-[42px] px-5 rounded-xl bg-[#DC143C] hover:bg-[#b91032] text-white text-xs font-semibold cursor-pointer"
+                    className="min-h-[42px] px-5 rounded-xl bg-[#DC143C] hover:bg-[#b91032] disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-2 cursor-pointer"
                   >
-                    Owner Google Sign-In
+                    {signingIn && <Loader2 className="w-4 h-4 animate-spin" />}
+                    <span>{signingIn ? 'Signing In...' : 'Staff / Owner Google Sign-In'}</span>
                   </button>
                 )}
               </div>
