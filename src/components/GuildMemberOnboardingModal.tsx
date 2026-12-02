@@ -16,6 +16,11 @@ import {
   X,
 } from 'lucide-react';
 import { useGuild } from '../context/GuildContext';
+import {
+  buildApiUrl,
+  ensureBackendAvailable,
+  parseApiJsonResponse,
+} from '../lib/apiConfig';
 import { cancelGuildMemberRequest, registerVerifiedPlayer } from '../lib/guildService';
 import type { ProfileAnalysisResult } from '../types/guild';
 
@@ -177,6 +182,8 @@ export function GuildMemberOnboardingModal() {
     setAnalyzing(true);
 
     try {
+      ensureBackendAvailable('Groq Vision screenshot analysis');
+
       const prepared = await prepareImageForAnalysis(file);
       setScreenshotPreview(prepared.dataUrl);
 
@@ -185,7 +192,7 @@ export function GuildMemberOnboardingModal() {
       const timer = setTimeout(() => controller.abort(), 18000);
       let resp: Response;
       try {
-        resp = await fetch('/api/ai/analyze-profile', {
+        resp = await fetch(buildApiUrl('/api/ai/analyze-profile'), {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -206,11 +213,11 @@ export function GuildMemberOnboardingModal() {
         clearTimeout(timer);
       }
 
-      const data = (await resp.json()) as {
+      const data = await parseApiJsonResponse<{
         success?: boolean;
         extracted?: ProfileAnalysisResult;
         error?: string;
-      };
+      }>(resp);
 
       if (!resp.ok || !data.success || !data.extracted) {
         throw new Error(

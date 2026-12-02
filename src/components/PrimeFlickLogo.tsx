@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { resolvePublicAssetUrl } from '../lib/apiConfig';
 import type { SiteBrandingConfig } from '../types/guild';
 
 interface EmblemProps {
@@ -20,9 +21,10 @@ export function PrimeFlickEmblem({
 }: EmblemProps) {
   const [imgFailed, setImgFailed] = useState(false);
 
-  const srcUrl =
+  const srcUrl = resolvePublicAssetUrl(
     customUrl ||
-    (variant === 'artwork' ? '/src/assets/images/prime_flick_emblem_1795790121582.jpg' : null);
+      (variant === 'artwork' ? '/src/assets/images/prime_flick_emblem_1795790121582.jpg' : null)
+  );
 
   if (srcUrl && !imgFailed) {
     return (

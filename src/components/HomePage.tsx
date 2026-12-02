@@ -11,6 +11,7 @@ import {
   Users,
 } from 'lucide-react';
 import { useGuild } from '../context/GuildContext';
+import { resolvePublicAssetUrl } from '../lib/apiConfig';
 import { PRIME_FLICK_GUILD_ID, PRIME_FLICK_WHATSAPP_URL } from '../lib/guildService';
 import type { HomeSection, NavPage, SiteConfig } from '../types/guild';
 import { PrimeFlickEmblem } from './PrimeFlickLogo';
@@ -124,9 +125,10 @@ export function HomePage({
 
     if (section.type === 'hero' && section.hero) {
       const hero = section.hero;
-      const bannerSrc =
+      const bannerSrc = resolvePublicAssetUrl(
         config.branding.heroBannerUrl ||
-        '/src/assets/images/guild_frame_backdrop_1795790121481.jpg';
+          '/src/assets/images/guild_frame_backdrop_1795790121481.jpg'
+      );
       const overlayAlpha = Math.max(0.2, Math.min(0.95, (hero.overlayOpacity ?? 75) / 100));
 
       return (
@@ -427,7 +429,7 @@ export function HomePage({
             {cu.imageUrl && (isCentered || imageFirst) && (
               <div className={isCentered ? 'mb-5 max-w-2xl mx-auto' : ''}>
                 <img
-                  src={cu.imageUrl}
+                  src={resolvePublicAssetUrl(cu.imageUrl) || ''}
                   alt={cu.heading}
                   className="w-full max-h-72 object-cover rounded-xl border border-[#3A3A3A]"
                 />
@@ -472,7 +474,7 @@ export function HomePage({
             {cu.imageUrl && !isCentered && !imageFirst && (
               <div>
                 <img
-                  src={cu.imageUrl}
+                  src={resolvePublicAssetUrl(cu.imageUrl) || ''}
                   alt={cu.heading}
                   className="w-full max-h-72 object-cover rounded-xl border border-[#3A3A3A]"
                 />

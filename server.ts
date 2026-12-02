@@ -793,10 +793,14 @@ async function startServer() {
       server: { middlewareMode: true },
       appType: 'spa',
     });
+    app.get('/', (_req: Request, res: Response) => {
+      res.redirect('/Prime-flick/');
+    });
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');
     const indexHtmlPath = path.join(distPath, 'index.html');
+    app.use('/Prime-flick', express.static(distPath, { index: 'index.html' }));
     app.use(express.static(distPath, { index: 'index.html' }));
     app.get('*', (_req: Request, res: Response) => {
       if (!fs.existsSync(indexHtmlPath)) {

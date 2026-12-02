@@ -30,24 +30,34 @@ export interface FirestoreErrorInfo {
   };
 }
 
-let app: FirebaseApp;
-let db: Firestore;
-let auth: Auth;
-let storage: FirebaseStorage;
-let googleProvider: GoogleAuthProvider;
+let app = null as unknown as FirebaseApp;
+let db = null as unknown as Firestore;
+let auth = null as unknown as Auth;
+let storage = null as unknown as FirebaseStorage;
+let googleProvider = null as unknown as GoogleAuthProvider;
+export let firebaseInitError: string | null = null;
 
 try {
+  if (!firebaseConfig?.projectId || !firebaseConfig?.apiKey) {
+    throw new Error('Firebase configuration is incomplete.');
+  }
   app = initializeApp(firebaseConfig);
   db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
   auth = getAuth(app);
-  storage = getStorage(app);
-  storage.maxUploadRetryTime = 3000;
-  storage.maxOperationRetryTime = 3000;
+  try {
+    storage = getStorage(app);
+    storage.maxUploadRetryTime = 3000;
+    storage.maxOperationRetryTime = 3000;
+  } catch (storageErr) {
+    console.warn('Firebase Storage initialization notice:', storageErr);
+  }
   googleProvider = new GoogleAuthProvider();
   googleProvider.setCustomParameters({ prompt: 'select_account' });
 } catch (error) {
-  console.error('Failed to initialize Firebase SDK:', error);
-  throw error;
+  const raw = error instanceof Error ? error.message : String(error);
+  console.error('Failed to initialize Firebase SDK:', raw);
+  firebaseInitError =
+    'Unable to initialize guild services in this browser session. Please reload or try another browser.';
 }
 
 export { app, auth, db, storage, firebaseConfig, googleProvider };
@@ -57,16 +67,17 @@ export function handleFirestoreError(
   operationType: OperationType,
   path: string | null
 ): never {
+  const currentUser = auth?.currentUser ?? null;
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
-      userId: auth.currentUser?.uid ?? null,
-      email: auth.currentUser?.email ?? null,
-      emailVerified: auth.currentUser?.emailVerified ?? null,
-      isAnonymous: auth.currentUser?.isAnonymous ?? null,
-      tenantId: auth.currentUser?.tenantId ?? null,
+      userId: currentUser?.uid ?? null,
+      email: currentUser?.email ?? null,
+      emailVerified: currentUser?.emailVerified ?? null,
+      isAnonymous: currentUser?.isAnonymous ?? null,
+      tenantId: currentUser?.tenantId ?? null,
       providerInfo:
-        auth.currentUser?.providerData?.map((provider) => ({
+        currentUser?.providerData?.map((provider) => ({
           providerId: provider.providerId,
           email: provider.email,
         })) ?? [],
@@ -79,6 +90,12 @@ export function handleFirestoreError(
 }
 
 export async function testFirestoreConnection(): Promise<{ ok: boolean; error?: string }> {
+  if (!db) {
+    return {
+      ok: false,
+      error: firebaseInitError || 'Firestore client is unavailable.',
+    };
+  }
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
     return { ok: true };
@@ -88,7 +105,7 @@ export async function testFirestoreConnection(): Promise<{ ok: boolean; error?: 
       console.error('Firestore connection failed: client is offline. Verify Firebase configuration.');
       return {
         ok: false,
-        error: 'Firestore client is offline. Verify firebase-applet-config.json and network connectivity.',
+        error: 'Firestore client is offline. Verify network connectivity and refresh the page.',
       };
     }
     // Permission or missing doc on test/connection still confirms server roundtrip succeeded unless offline

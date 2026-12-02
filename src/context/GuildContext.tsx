@@ -7,7 +7,12 @@ import {
   signOut,
   type User,
 } from 'firebase/auth';
-import { auth, googleProvider, testFirestoreConnection } from '../lib/firebase';
+import {
+  auth,
+  firebaseInitError,
+  googleProvider,
+  testFirestoreConnection,
+} from '../lib/firebase';
 import { DEFAULT_SITE_CONFIG } from '../lib/defaultSiteConfig';
 import {
   DEFAULT_GUILD_SETTINGS,
@@ -110,6 +115,7 @@ interface GuildContextValue {
 
   firestoreConnected: boolean | null;
   firestoreError: string | null;
+  startupError: string | null;
   ownerPermissionError: string | null;
   loadingData: boolean;
   guildSettings: GuildSettings;
@@ -221,6 +227,10 @@ export function GuildProvider({ children }: { children: React.ReactNode }) {
 
   // Firebase Auth listener + Redirect Result handler
   useEffect(() => {
+    if (firebaseInitError || !auth) {
+      setAuthReady(true);
+      return;
+    }
     let active = true;
 
     getRedirectResult(auth).catch((err) => {
@@ -232,34 +242,46 @@ export function GuildProvider({ children }: { children: React.ReactNode }) {
       }
     });
 
-    const unsub = onAuthStateChanged(auth, (nextUser) => {
-      if (!active) return;
-      setUser(nextUser);
-      const ownerFlag = isUserOwner(nextUser);
-      setIsOwner(ownerFlag);
+    const unsub = onAuthStateChanged(
+      auth,
+      (nextUser) => {
+        if (!active) return;
+        setUser(nextUser);
+        const ownerFlag = isUserOwner(nextUser);
+        setIsOwner(ownerFlag);
 
-      if (!nextUser) {
-        promptedUidRef.current = null;
-        bootstrappedUidRef.current = null;
-        setOnboardingModalOpen(false);
-        setUserProfile(null);
-        setRbacRoles([]);
-        setAllUsers([]);
-        setMyMemberRequests([]);
+        if (!nextUser) {
+          promptedUidRef.current = null;
+          bootstrappedUidRef.current = null;
+          setOnboardingModalOpen(false);
+          setUserProfile(null);
+          setRbacRoles([]);
+          setAllUsers([]);
+          setMyMemberRequests([]);
+          setAuthReady(true);
+          return;
+        }
+
+        if (nextUser.emailVerified) {
+          void syncUserProfileOnSignIn(nextUser)
+            .then(() => {
+              if (ownerFlag && bootstrappedUidRef.current !== nextUser.uid) {
+                bootstrappedUidRef.current = nextUser.uid;
+                void ensureOwnerBootstrapData();
+              }
+            })
+            .catch((err) => {
+              console.warn('User profile sync notice:', err);
+            });
+        }
         setAuthReady(true);
-        return;
+      },
+      (err) => {
+        if (!active) return;
+        setAuthError(formatAuthErrorMessage(err));
+        setAuthReady(true);
       }
-
-      if (nextUser.emailVerified) {
-        void syncUserProfileOnSignIn(nextUser).then(() => {
-          if (ownerFlag && bootstrappedUidRef.current !== nextUser.uid) {
-            bootstrappedUidRef.current = nextUser.uid;
-            void ensureOwnerBootstrapData();
-          }
-        });
-      }
-      setAuthReady(true);
-    });
+    );
 
     return () => {
       active = false;
@@ -330,6 +352,13 @@ export function GuildProvider({ children }: { children: React.ReactNode }) {
 
   // Public listeners: guild settings, live website config & approved members
   useEffect(() => {
+    if (firebaseInitError) {
+      setFirestoreConnected(false);
+      setFirestoreError(firebaseInitError);
+      setLoadingData(false);
+      return;
+    }
+
     let mounted = true;
     let unsubSettings: (() => void) | undefined;
     let unsubSiteConfig: (() => void) | undefined;
@@ -342,56 +371,65 @@ export function GuildProvider({ children }: { children: React.ReactNode }) {
     };
 
     (async () => {
-      const conn = await testFirestoreConnection();
-      if (!mounted) return;
-      setFirestoreConnected(conn.ok);
-      if (!conn.ok && conn.error) {
-        setFirestoreError(conn.error);
-      }
-
-      let settingsLoaded = false;
-      let loadedMembersOnce = false;
-      const checkDone = () => {
-        if (mounted && settingsLoaded && loadedMembersOnce) {
-          setLoadingData(false);
+      try {
+        const conn = await testFirestoreConnection();
+        if (!mounted) return;
+        setFirestoreConnected(conn.ok);
+        if (!conn.ok && conn.error) {
+          setFirestoreError(conn.error);
         }
-      };
 
-      unsubSettings = subscribeGuildSettings(
-        (settings) => {
-          if (!mounted) return;
-          setGuildSettings(settings);
-          settingsLoaded = true;
-          checkDone();
-        },
-        handleErr
-      );
-
-      unsubSiteConfig = subscribeSiteConfig(
-        (cfg) => {
-          if (!mounted) return;
-          setSiteConfig(cfg);
-          const nextMode = cfg.theme?.defaultMode;
-          if (nextMode && lastDefaultModeRef.current !== null && lastDefaultModeRef.current !== nextMode) {
-            setTheme(nextMode);
+        let settingsLoaded = false;
+        let loadedMembersOnce = false;
+        const checkDone = () => {
+          if (mounted && settingsLoaded && loadedMembersOnce) {
+            setLoadingData(false);
           }
-          lastDefaultModeRef.current = nextMode || 'dark';
-        },
-        (err) => {
-          console.warn('Site config subscription notice:', err.message);
-        }
-      );
+        };
 
-      unsubMembers = subscribeGuildMembers(
-        (list) => {
-          if (!mounted) return;
-          setMembers(list);
-          loadedMembersOnce = true;
-          setMembersLoaded(true);
-          checkDone();
-        },
-        handleErr
-      );
+        unsubSettings = subscribeGuildSettings(
+          (settings) => {
+            if (!mounted) return;
+            setGuildSettings(settings);
+            settingsLoaded = true;
+            checkDone();
+          },
+          handleErr
+        );
+
+        unsubSiteConfig = subscribeSiteConfig(
+          (cfg) => {
+            if (!mounted) return;
+            setSiteConfig(cfg);
+            const nextMode = cfg.theme?.defaultMode;
+            if (nextMode && lastDefaultModeRef.current !== null && lastDefaultModeRef.current !== nextMode) {
+              setTheme(nextMode);
+            }
+            lastDefaultModeRef.current = nextMode || 'dark';
+          },
+          (err) => {
+            console.warn('Site config subscription notice:', err.message);
+          }
+        );
+
+        unsubMembers = subscribeGuildMembers(
+          (list) => {
+            if (!mounted) return;
+            setMembers(list);
+            loadedMembersOnce = true;
+            setMembersLoaded(true);
+            checkDone();
+          },
+          handleErr
+        );
+      } catch (err) {
+        if (!mounted) return;
+        setFirestoreConnected(false);
+        setFirestoreError(
+          err instanceof Error ? err.message : 'Unable to connect to guild database.'
+        );
+        setLoadingData(false);
+      }
     })();
 
     return () => {
@@ -572,6 +610,7 @@ export function GuildProvider({ children }: { children: React.ReactNode }) {
         signOutUser,
         firestoreConnected,
         firestoreError,
+        startupError: firebaseInitError,
         ownerPermissionError,
         loadingData,
         guildSettings,

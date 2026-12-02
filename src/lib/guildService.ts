@@ -34,6 +34,11 @@ import {
   PRIME_FLICK_GUILD_ID,
   PRIME_FLICK_WHATSAPP_URL,
 } from './defaultSiteConfig';
+import {
+  buildApiUrl,
+  ensureBackendAvailable,
+  parseApiJsonResponse,
+} from './apiConfig';
 import { BUILT_IN_ROLE_DEFAULTS, EMPTY_PERMISSIONS } from './rbac';
 import type {
   ActivityLogEntry,
@@ -755,9 +760,11 @@ export async function registerVerifiedPlayer(params: {
     const { analysis, croppedAvatarDataUrl } = params;
     const token = await user.getIdToken();
 
+    ensureBackendAvailable('Player verification');
+
     // 1. Server-side integrity check on AI extraction proof
     const valResp = await fetchWithTimeout(
-      '/api/player/validate-registration',
+      buildApiUrl('/api/player/validate-registration'),
       {
         method: 'POST',
         headers: {
@@ -777,7 +784,7 @@ export async function registerVerifiedPlayer(params: {
       'Verification server timed out. Please check your connection and try again.'
     );
 
-    const valData = (await valResp.json()) as { valid?: boolean; error?: string };
+    const valData = await parseApiJsonResponse<{ valid?: boolean; error?: string }>(valResp);
     if (!valResp.ok || !valData.valid) {
       throw new Error(valData.error || 'Server verification of AI-extracted data failed.');
     }
@@ -1812,9 +1819,11 @@ export async function sendOwnerAiCommand(
     await appendOwnerChatRecord('user', clean || '[Uploaded photo for Groq Vision analysis]');
   }
 
+  ensureBackendAvailable('Owner AI assistant');
+
   const token = await user.getIdToken();
   const resp = await fetchWithTimeout(
-    '/api/ai/owner-command',
+    buildApiUrl('/api/ai/owner-command'),
     {
       method: 'POST',
       headers: {
@@ -1838,7 +1847,7 @@ export async function sendOwnerAiCommand(
       : 'Groq AI command timed out after 18 seconds. Please try again.'
   );
 
-  const data = (await resp.json()) as OwnerAiCommandResponse;
+  const data = await parseApiJsonResponse<OwnerAiCommandResponse>(resp);
   if (!resp.ok || !data.success) {
     throw new Error(data.error || `Groq AI failed with status ${resp.status}.`);
   }
@@ -1858,9 +1867,11 @@ export async function executeOwnerAiProposal(
     throw new Error('Only authorized guild owner (flickblaze7@gmail.com) can confirm AI changes.');
   }
 
+  ensureBackendAvailable('Owner AI action execution');
+
   const token = await user.getIdToken();
   const resp = await fetchWithTimeout(
-    '/api/ai/owner-execute',
+    buildApiUrl('/api/ai/owner-execute'),
     {
       method: 'POST',
       headers: {
@@ -1873,7 +1884,7 @@ export async function executeOwnerAiProposal(
     'Firebase save timed out after 15 seconds. Please verify your connection.'
   );
 
-  const data = (await resp.json()) as OwnerAiExecuteResponse;
+  const data = await parseApiJsonResponse<OwnerAiExecuteResponse>(resp);
   if (!resp.ok || !data.success) {
     throw new Error(data.error || `Action execution failed (${resp.status}).`);
   }
@@ -1912,9 +1923,11 @@ export async function testGroqConnection(): Promise<{
     throw new Error('Authorized authentication required to test Groq API.');
   }
 
+  ensureBackendAvailable('Groq API health check');
+
   const token = await user.getIdToken();
   const resp = await fetchWithTimeout(
-    '/api/ai/test-groq',
+    buildApiUrl('/api/ai/test-groq'),
     {
       method: 'POST',
       headers: {
@@ -1926,7 +1939,7 @@ export async function testGroqConnection(): Promise<{
     'Groq API connection check timed out.'
   );
 
-  const data = (await resp.json()) as {
+  const data = await parseApiJsonResponse<{
     success?: boolean;
     textResponse?: string;
     chatModel?: string;
@@ -1936,7 +1949,7 @@ export async function testGroqConnection(): Promise<{
     modelsVerified?: string[];
     message?: string;
     error?: string;
-  };
+  }>(resp);
   if (!resp.ok) {
     throw new Error(data.error || `Groq test failed with status ${resp.status}`);
   }

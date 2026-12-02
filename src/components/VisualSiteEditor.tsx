@@ -36,6 +36,7 @@ import {
   Users,
 } from 'lucide-react';
 import { useGuild } from '../context/GuildContext';
+import { resolvePublicAssetUrl } from '../lib/apiConfig';
 import { mergeSiteConfig } from '../lib/defaultSiteConfig';
 import {
   loadSiteDraftOwner,
@@ -1198,7 +1199,7 @@ export function VisualSiteEditor({ initialTarget = null, onDirtyChange }: Visual
                     <div className="text-xs font-medium text-white">{asset.label}</div>
                     {draft.branding[asset.key] && (
                       <img
-                        src={draft.branding[asset.key] || ''}
+                        src={resolvePublicAssetUrl(draft.branding[asset.key]) || ''}
                         alt={asset.label}
                         className="w-full h-24 object-cover rounded-lg border border-[#3A3A3A]"
                       />

@@ -23,6 +23,7 @@ function PrimeFlickShell() {
     sidebarOpen,
     toggleSidebar,
     firestoreError,
+    startupError,
     authError,
     siteConfig,
     isOwner,
@@ -31,6 +32,32 @@ function PrimeFlickShell() {
     signInGoogle,
     user,
   } = useGuild();
+
+  if (startupError) {
+    return (
+      <div className="min-h-screen w-full bg-[#212121] text-white flex items-center justify-center p-6">
+        <div className="max-w-md w-full rounded-2xl bg-[#303030] border border-[#3A3A3A] p-6 space-y-4 shadow-2xl">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-[#DC143C]/20 border border-[#DC143C]/40 flex items-center justify-center text-[#DC143C]">
+              <ShieldAlert className="w-5 h-5" />
+            </div>
+            <div>
+              <h1 className="text-base font-bold tracking-tight">PRIME FLICK Startup Notice</h1>
+              <p className="text-xs text-[#A1A1AA]">Guild service initialization failed</p>
+            </div>
+          </div>
+          <p className="text-sm text-zinc-200 leading-relaxed">{startupError}</p>
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            className="min-h-[42px] px-5 rounded-xl bg-[#DC143C] hover:bg-[#b91032] text-white text-xs font-semibold tracking-wider uppercase cursor-pointer"
+          >
+            Reload PRIME FLICK
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   const isAdminView = activePage === 'admin';
   const showMaintenance = siteConfig.maintenanceMode && !isOwner && !hasPanelAccess && !isAdminView;
