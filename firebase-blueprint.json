@@ -1,0 +1,258 @@
+{
+  "entities": {
+    "GuildSettings": {
+      "title": "GuildSettings",
+      "description": "Core PRIME FLICK guild configuration and owner-managed weekly level and leaderboard schedule.",
+      "type": "object",
+      "properties": {
+        "guildId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^[0-9A-Za-z_-]+$",
+          "description": "Official Free Fire MAX Guild ID."
+        },
+        "guildName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "game": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "region": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "guildLevel": {
+          "type": "number",
+          "description": "Owner-updated guild level."
+        },
+        "guildGlory": {
+          "type": "number",
+          "description": "Owner-updated guild total glory."
+        },
+        "memberCount": {
+          "type": "number"
+        },
+        "maxMembers": {
+          "type": "number"
+        },
+        "whatsappUrl": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "discordStatus": {
+          "type": "string",
+          "enum": ["coming_soon", "active"]
+        },
+        "leaderboardLastUpdated": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 64,
+          "description": "Last updated timestamp in Asia/Karachi time."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "required": ["guildId", "guildName", "game", "region", "whatsappUrl", "discordStatus", "updatedAt", "updatedByUid"]
+    },
+    "SiteConfig": {
+      "title": "SiteConfig",
+      "description": "Full public website configuration controlled by the visual Home Page Editor.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "version": { "type": "number" },
+        "theme": { "type": "object" },
+        "branding": { "type": "object" },
+        "navigation": { "type": "array" },
+        "sections": { "type": "array" },
+        "playersPage": { "type": "object" },
+        "leaderboardPage": { "type": "object" },
+        "aboutPage": { "type": "object" },
+        "footer": { "type": "object" },
+        "maintenanceMode": { "type": "boolean" },
+        "seo": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedByUid": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "version", "theme", "branding", "sections", "updatedAt", "updatedByUid"]
+    },
+    "GuildMember": {
+      "title": "GuildMember",
+      "description": "Approved guild roster member keyed uniquely by Free Fire UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 32,
+          "pattern": "^[0-9A-Za-z_-]+$"
+        },
+        "userUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "ign": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "level": {
+          "type": "number"
+        },
+        "totalGlory": {
+          "type": "number"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["Leader", "Acting Leader", "Officer", "Elder", "Member"]
+        },
+        "avatarUrl": {
+          "type": "string",
+          "maxLength": 500000
+        },
+        "characterName": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "departed"]
+        },
+        "verified": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "required": ["uid", "ign", "role", "status", "verified", "createdAt", "updatedAt", "updatedByUid"]
+    },
+    "GuildMemberRequest": {
+      "title": "GuildMemberRequest",
+      "description": "Member submission pending owner review.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userUid": { "type": "string", "maxLength": 128 },
+        "userEmail": { "type": "string", "maxLength": 128 },
+        "uid": { "type": "string", "maxLength": 32 },
+        "ign": { "type": "string", "maxLength": 64 },
+        "level": { "type": "number" },
+        "totalGlory": { "type": "number" },
+        "avatarUrl": { "type": "string", "maxLength": 500000 },
+        "reason": { "type": "string", "maxLength": 200 },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "rejected"]
+        },
+        "decidedAt": { "type": "string" },
+        "decidedByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["id", "userUid", "uid", "ign", "status", "createdAt"]
+    },
+    "OwnerChatMessage": {
+      "title": "OwnerChatMessage",
+      "description": "Chat message between owner and Groq AI.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "role": {
+          "type": "string",
+          "enum": ["user", "assistant"]
+        },
+        "content": { "type": "string", "maxLength": 10000 },
+        "imageUrl": { "type": "string", "maxLength": 250000 },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["id", "role", "content", "createdAt"]
+    },
+    "ActivityLog": {
+      "title": "ActivityLog",
+      "description": "Owner panel audit log entries.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "action": { "type": "string", "maxLength": 128 },
+        "detail": { "type": "string", "maxLength": 500 },
+        "actorEmail": { "type": "string", "maxLength": 128 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "target": { "type": "string", "maxLength": 128 },
+        "result": {
+          "type": "string",
+          "enum": ["success", "error", "blocked"]
+        },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["id", "action", "actorEmail", "createdAt"]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized owner record.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "email": { "type": "string" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["uid", "email", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/guild_settings/{guildId}": {
+      "schema": { "$ref": "#/entities/GuildSettings" },
+      "description": "PRIME FLICK guild settings."
+    },
+    "/site_config/{configId}": {
+      "schema": { "$ref": "#/entities/SiteConfig" },
+      "description": "Published public website visual configuration."
+    },
+    "/site_config_draft/{configId}": {
+      "schema": { "$ref": "#/entities/SiteConfig" },
+      "description": "Owner-only website draft and version history."
+    },
+    "/guild_members/{uid}": {
+      "schema": { "$ref": "#/entities/GuildMember" },
+      "description": "Approved guild members."
+    },
+    "/guild_member_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/GuildMemberRequest" },
+      "description": "Pending member join requests."
+    },
+    "/owner_chat/{messageId}": {
+      "schema": { "$ref": "#/entities/OwnerChatMessage" },
+      "description": "Owner Groq AI chat history."
+    },
+    "/activity_logs/{logId}": {
+      "schema": { "$ref": "#/entities/ActivityLog" },
+      "description": "Owner audit logs."
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Owner directory."
+    }
+  }
+}

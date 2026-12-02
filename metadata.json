@@ -1,0 +1,6 @@
+{
+  "name": "PRIME FLICK",
+  "description": "Official Free Fire MAX Pakistan Guild Hub for PRIME FLICK (Guild ID: 3107533949) featuring live roster, Glory leaderboard, and verified Firestore data.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,140 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    match /test/connection {
+      allow get: if true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner() {
+      return isVerifiedUser() && request.auth.token.email == 'flickblaze7@gmail.com';
+    }
+
+    function isSafeMediaUrl(url) {
+      return url is string && url.size() <= 500000 && url.matches('^(https://|data:image/|/src/assets/|/logos/).*');
+    }
+
+    function isValidMemberSelfRegistration(data, memberUid) {
+      return isValidId(memberUid)
+        && memberUid.size() >= 5 && memberUid.size() <= 32
+        && data.keys().hasAll(['uid', 'ign', 'level', 'totalGlory', 'role', 'status', 'verified', 'userUid', 'createdAt', 'updatedAt', 'updatedByUid'])
+        && data.keys().hasOnly(['uid', 'ign', 'level', 'totalGlory', 'role', 'avatarUrl', 'characterName', 'status', 'verified', 'userUid', 'createdAt', 'updatedAt', 'updatedByUid'])
+        && data.uid == memberUid
+        && data.userUid == request.auth.uid
+        && data.updatedByUid == request.auth.uid
+        && data.ign is string && data.ign.size() >= 1 && data.ign.size() <= 64
+        && (data.level is int || data.level is float) && data.level >= 1 && data.level <= 200
+        && data.totalGlory == 0
+        && data.role == 'Member'
+        && data.status == 'active'
+        && data.verified == true
+        && data.createdAt == request.time
+        && data.updatedAt == request.time
+        && (!('avatarUrl' in data) || data.avatarUrl == null || isSafeMediaUrl(data.avatarUrl))
+        && (!('characterName' in data) || data.characterName == null || (data.characterName is string && data.characterName.size() <= 64));
+    }
+
+    function isValidMemberOwnerWrite(data, memberUid) {
+      return isValidId(memberUid)
+        && memberUid.size() >= 5 && memberUid.size() <= 32
+        && data.keys().hasAll(['uid', 'ign', 'role', 'status', 'verified', 'updatedAt', 'updatedByUid'])
+        && data.keys().hasOnly(['uid', 'ign', 'level', 'totalGlory', 'role', 'avatarUrl', 'characterName', 'status', 'verified', 'userUid', 'createdAt', 'updatedAt', 'updatedByUid'])
+        && data.uid == memberUid
+        && data.ign is string && data.ign.size() >= 1 && data.ign.size() <= 64
+        && data.role in ['Leader', 'Acting Leader', 'Officer', 'Elder', 'Member']
+        && data.status in ['active', 'departed']
+        && data.verified is bool
+        && data.updatedAt == request.time
+        && data.updatedByUid == request.auth.uid
+        && (!('level' in data) || data.level == null || data.level is int || data.level is float)
+        && (!('totalGlory' in data) || data.totalGlory == null || data.totalGlory is int || data.totalGlory is float)
+        && (!('avatarUrl' in data) || data.avatarUrl == null || isSafeMediaUrl(data.avatarUrl))
+        && (!('userUid' in data) || data.userUid == null || (data.userUid is string && data.userUid.size() <= 128))
+        && (!('characterName' in data) || data.characterName == null || (data.characterName is string && data.characterName.size() <= 64));
+    }
+
+    function isValidMemberRequest(data, reqId) {
+      return isValidId(reqId)
+        && data.keys().hasAll(['id', 'userUid', 'uid', 'ign', 'status', 'createdAt'])
+        && data.keys().hasOnly(['id', 'userUid', 'userEmail', 'uid', 'ign', 'level', 'totalGlory', 'avatarUrl', 'reason', 'status', 'createdAt'])
+        && data.id == reqId
+        && data.userUid == request.auth.uid
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 32
+        && data.ign is string && data.ign.size() >= 1 && data.ign.size() <= 64
+        && data.status == 'pending'
+        && data.totalGlory == 0
+        && data.createdAt == request.time
+        && (!('level' in data) || data.level == null || data.level is int || data.level is float)
+        && (!('avatarUrl' in data) || data.avatarUrl == null || isSafeMediaUrl(data.avatarUrl))
+        && (!('reason' in data) || data.reason == null || (data.reason is string && data.reason.size() <= 200))
+        && (!('userEmail' in data) || data.userEmail == null || (data.userEmail is string && data.userEmail.size() <= 128));
+    }
+
+    match /guild_settings/{guildId} {
+      allow read: if true;
+      allow write: if isOwner();
+    }
+
+    match /site_config/{configId} {
+      allow read: if true;
+      allow write: if isOwner();
+    }
+
+    match /site_config_draft/{configId} {
+      allow read, write: if isOwner();
+    }
+
+    match /guild_members/{uid} {
+      allow read: if true;
+      allow create: if (isOwner() && isValidMemberOwnerWrite(incoming(), uid) && incoming().createdAt == request.time)
+        || (isVerifiedUser() && isValidMemberSelfRegistration(incoming(), uid));
+      allow update: if isOwner()
+        && isValidMemberOwnerWrite(incoming(), uid)
+        && incoming().uid == existing().uid
+        && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt);
+      allow delete: if isOwner();
+    }
+
+    match /guild_member_requests/{requestId} {
+      allow get: if isVerifiedUser() && isValidId(requestId) && (existing().userUid == request.auth.uid || isOwner());
+      allow list: if isOwner() || (isVerifiedUser() && existing().userUid == request.auth.uid);
+      allow create: if isVerifiedUser() && isValidMemberRequest(incoming(), requestId);
+      allow update, delete: if isOwner();
+    }
+
+    match /owner_chat/{messageId} {
+      allow read, write: if isOwner();
+    }
+
+    match /activity_logs/{logId} {
+      allow read, write: if isOwner();
+    }
+
+    match /admins/{adminUid} {
+      allow read, write: if isOwner();
+    }
+  }
+}

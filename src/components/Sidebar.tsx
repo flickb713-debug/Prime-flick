@@ -1,0 +1,320 @@
+import React from 'react';
+import {
+  Disc,
+  Home,
+  Info,
+  LogIn,
+  LogOut,
+  MessageCircle,
+  Moon,
+  PanelLeftClose,
+  ShieldCheck,
+  Sun,
+  Trophy,
+  Users,
+  X,
+} from 'lucide-react';
+import { useGuild } from '../context/GuildContext';
+import { PRIME_FLICK_WHATSAPP_URL } from '../lib/guildService';
+import type { NavPage, SiteConfig } from '../types/guild';
+import { PrimeFlickEmblem } from './PrimeFlickLogo';
+
+const NAV_ICONS: Record<'home' | 'player' | 'leaderboard' | 'about', React.ComponentType<{ className?: string }>> = {
+  home: Home,
+  player: Users,
+  leaderboard: Trophy,
+  about: Info,
+};
+
+interface SidebarProps {
+  previewConfig?: SiteConfig;
+  editorActive?: boolean;
+  selectedTargetId?: string | null;
+  onSelectEditorTarget?: (targetId: string) => void;
+  embeddedPreview?: boolean;
+  activePreviewPage?: NavPage;
+  onNavigatePreview?: (page: NavPage) => void;
+}
+
+export function Sidebar({
+  previewConfig,
+  editorActive = false,
+  selectedTargetId = null,
+  onSelectEditorTarget,
+  embeddedPreview = false,
+  activePreviewPage,
+  onNavigatePreview,
+}: SidebarProps) {
+  const {
+    theme,
+    toggleTheme,
+    activePage,
+    setActivePage,
+    sidebarOpen,
+    setSidebarOpen,
+    openDiscordModal,
+    user,
+    isOwner,
+    signInGoogle,
+    requestSignOut,
+    siteConfig: liveConfig,
+  } = useGuild();
+
+  const config = previewConfig || liveConfig;
+  const currentActivePage = activePreviewPage ?? activePage;
+  const accent = config.theme.accentColor || '#DC143C';
+
+  const navigate = (page: NavPage) => {
+    if (embeddedPreview && onNavigatePreview) {
+      onNavigatePreview(page);
+      return;
+    }
+    setActivePage(page);
+    if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+      setSidebarOpen(false);
+    }
+  };
+
+  const navItemClass = (isActive: boolean) =>
+    `w-full min-h-[44px] px-3 py-2.5 rounded-xl flex items-center gap-3 text-sm font-medium transition-colors duration-150 cursor-pointer text-left ${
+      isActive
+        ? 'bg-zinc-200/80 dark:bg-[#303030] text-zinc-900 dark:text-white'
+        : 'text-zinc-600 dark:text-[#A1A1AA] hover:bg-zinc-200/50 dark:hover:bg-[#212121] hover:text-zinc-900 dark:hover:text-white'
+    }`;
+
+  const communitySection = config.sections.find((s) => s.type === 'community')?.community;
+  const whatsappUrl = communitySection?.whatsappUrl || PRIME_FLICK_WHATSAPP_URL;
+
+  const navContent = (
+    <div
+      className="w-[268px] h-full flex flex-col justify-between p-3"
+      style={embeddedPreview ? { width: 224 } : undefined}
+    >
+      <div>
+        <div
+          onClick={
+            editorActive
+              ? (e) => {
+                  e.stopPropagation();
+                  onSelectEditorTarget?.('branding');
+                }
+              : undefined
+          }
+          className={`flex items-center justify-between px-2 py-2 mb-3 rounded-xl ${
+            editorActive ? 'cursor-pointer hover:ring-2 hover:ring-[#DC143C]/60' : ''
+          } ${editorActive && selectedTargetId === 'branding' ? 'ring-2 ring-[#DC143C]' : ''}`}
+        >
+          <button
+            type="button"
+            onClick={(e) => {
+              if (editorActive) {
+                e.stopPropagation();
+                onSelectEditorTarget?.('branding');
+                return;
+              }
+              navigate('home');
+            }}
+            className="flex items-center gap-2.5 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#DC143C] rounded-lg"
+          >
+            <PrimeFlickEmblem size={28} customUrl={config.branding.logoUrl || null} />
+            <span className="font-display font-bold tracking-[0.12em] text-sm text-zinc-900 dark:text-white whitespace-nowrap">
+              {config.branding.brandTitle}
+            </span>
+          </button>
+
+          {!embeddedPreview && (
+            <button
+              type="button"
+              onClick={() => setSidebarOpen(false)}
+              aria-label="Close sidebar"
+              className="min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center text-zinc-500 dark:text-[#A1A1AA] hover:bg-zinc-200/70 dark:hover:bg-[#303030] hover:text-zinc-900 dark:hover:text-white transition-colors cursor-pointer"
+            >
+              <X className="w-4 h-4 lg:hidden" />
+              <PanelLeftClose className="w-4 h-4 hidden lg:block" />
+            </button>
+          )}
+        </div>
+
+        {/* Navigation Links (Configured via Visual Site Editor) */}
+        <nav
+          onClick={
+            editorActive
+              ? (e) => {
+                  e.stopPropagation();
+                  onSelectEditorTarget?.('navigation');
+                }
+              : undefined
+          }
+          className={`space-y-1 rounded-xl p-0.5 ${
+            editorActive ? 'hover:ring-2 hover:ring-[#DC143C]/60' : ''
+          } ${editorActive && selectedTargetId === 'navigation' ? 'ring-2 ring-[#DC143C]' : ''}`}
+        >
+          {config.navigation
+            .filter((item) => item.visible || editorActive)
+            .map((item) => {
+              const Icon = NAV_ICONS[item.id] || Home;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={(e) => {
+                    if (editorActive) {
+                      e.stopPropagation();
+                      onSelectEditorTarget?.('navigation');
+                    }
+                    navigate(item.id);
+                  }}
+                  className={`${navItemClass(currentActivePage === item.id)} ${
+                    !item.visible && editorActive ? 'opacity-45' : ''
+                  }`}
+                >
+                  <Icon className="w-4 h-4 shrink-0" />
+                  <span className="whitespace-nowrap">{item.label}</span>
+                </button>
+              );
+            })}
+
+          <div className="my-2 border-t border-zinc-200 dark:border-[#3A3A3A]" />
+
+          <a
+            href={whatsappUrl}
+            target={editorActive ? undefined : '_blank'}
+            rel="noopener noreferrer"
+            onClick={(e) => {
+              if (editorActive) {
+                e.preventDefault();
+                e.stopPropagation();
+                onSelectEditorTarget?.('navigation');
+                return;
+              }
+              if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+                setSidebarOpen(false);
+              }
+            }}
+            className="w-full min-h-[44px] px-3 py-2.5 rounded-xl flex items-center gap-3 text-sm font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-200/60 dark:hover:bg-[#303030] transition-colors duration-150"
+          >
+            <MessageCircle className="w-4 h-4 shrink-0" style={{ color: accent }} />
+            <span className="whitespace-nowrap">Join WhatsApp</span>
+          </a>
+
+          <button
+            type="button"
+            onClick={() => {
+              if (editorActive) {
+                onSelectEditorTarget?.('navigation');
+                return;
+              }
+              if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+                setSidebarOpen(false);
+              }
+              openDiscordModal();
+            }}
+            className="w-full min-h-[44px] px-3 py-2.5 rounded-xl flex items-center justify-between gap-2 text-sm font-medium text-zinc-600 dark:text-[#A1A1AA] hover:bg-zinc-200/60 dark:hover:bg-[#303030] hover:text-zinc-900 dark:hover:text-white transition-colors duration-150 cursor-pointer text-left"
+          >
+            <span className="flex items-center gap-3 whitespace-nowrap">
+              <Disc className="w-4 h-4 shrink-0" />
+              <span>Join Discord</span>
+            </span>
+            <span className="text-[11px] font-mono-tabular text-zinc-400 dark:text-[#A1A1AA]">
+              Soon
+            </span>
+          </button>
+        </nav>
+      </div>
+
+      <div className="pt-3 border-t border-zinc-200 dark:border-[#3A3A3A] space-y-1.5">
+        {!embeddedPreview && (
+          <button
+            type="button"
+            onClick={toggleTheme}
+            className="w-full min-h-[42px] px-3 py-2 rounded-xl flex items-center justify-between text-xs font-medium text-zinc-600 dark:text-[#A1A1AA] hover:bg-zinc-200/60 dark:hover:bg-[#303030] hover:text-zinc-900 dark:hover:text-white transition-colors cursor-pointer"
+          >
+            <span className="flex items-center gap-2.5 whitespace-nowrap">
+              {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+              <span>{theme === 'dark' ? 'Light Appearance' : 'Dark Appearance'}</span>
+            </span>
+          </button>
+        )}
+
+        {isOwner && !embeddedPreview && (
+          <button
+            type="button"
+            onClick={() => navigate('admin')}
+            className={navItemClass(currentActivePage === 'admin')}
+          >
+            <ShieldCheck className="w-4 h-4 shrink-0" style={{ color: accent }} />
+            <span className="whitespace-nowrap">Owner Panel</span>
+          </button>
+        )}
+
+        {!embeddedPreview &&
+          (user ? (
+            <div className="px-3 py-2 rounded-xl bg-zinc-200/50 dark:bg-[#212121] border border-zinc-200 dark:border-[#3A3A3A] flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-xs font-medium text-zinc-900 dark:text-white truncate">
+                  {user.displayName || user.email || 'Signed In'}
+                </p>
+                <p className="text-[11px] text-zinc-500 dark:text-[#A1A1AA] truncate">
+                  {isOwner ? 'Guild Owner' : 'Member'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={requestSignOut}
+                title="Sign out"
+                aria-label="Sign out"
+                className="min-w-[36px] min-h-[36px] rounded-lg flex items-center justify-center text-zinc-500 hover:text-zinc-900 dark:text-[#A1A1AA] dark:hover:text-white hover:bg-zinc-300/50 dark:hover:bg-[#303030] transition-colors cursor-pointer"
+              >
+                <LogOut className="w-4 h-4" />
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={signInGoogle}
+              className="w-full min-h-[42px] px-3 py-2 rounded-xl flex items-center gap-2.5 text-xs font-medium text-zinc-600 dark:text-[#A1A1AA] hover:bg-zinc-200/60 dark:hover:bg-[#303030] hover:text-zinc-900 dark:hover:text-white transition-colors cursor-pointer"
+            >
+              <LogIn className="w-4 h-4 shrink-0" />
+              <span className="whitespace-nowrap">Google Sign-In</span>
+            </button>
+          ))}
+      </div>
+    </div>
+  );
+
+  if (embeddedPreview) {
+    return (
+      <aside
+        aria-label="Preview Sidebar Navigation"
+        style={{ backgroundColor: config.theme.sidebarBgColor }}
+        className="w-[224px] shrink-0 border-r border-zinc-200 dark:border-[#3A3A3A] flex flex-col"
+      >
+        {navContent}
+      </aside>
+    );
+  }
+
+  return (
+    <>
+      {sidebarOpen && (
+        <div
+          className="fixed inset-0 z-30 bg-black/60 lg:hidden transition-opacity"
+          onClick={() => setSidebarOpen(false)}
+          aria-hidden="true"
+        />
+      )}
+
+      <aside
+        aria-label="Primary Sidebar Navigation"
+        style={{ backgroundColor: undefined }}
+        className={`fixed lg:static inset-y-0 left-0 z-40 flex flex-col shrink-0 bg-zinc-100 dark:bg-[#171717] border-r border-zinc-200 dark:border-[#3A3A3A] transition-all duration-200 ease-out overflow-hidden ${
+          sidebarOpen
+            ? 'w-[268px] translate-x-0'
+            : 'w-[268px] -translate-x-full lg:w-0 lg:translate-x-0 lg:border-r-0'
+        }`}
+      >
+        {navContent}
+      </aside>
+    </>
+  );
+}
