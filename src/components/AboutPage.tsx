@@ -96,7 +96,7 @@ export function AboutPage({
 
         {/* Community Links */}
         <div className="mt-6 grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div className="rounded-xl bg-white dark:bg-[#212121] border border-zinc-200 dark:border-[#3A3A3A] p-5 flex items-center justify-between gap-4">
+          <div className="rounded-xl bg-white dark:bg-[#212121] border border-zinc-200 dark:border-[#3A3A3A] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="min-w-0">
               <div className="text-xs text-zinc-500 dark:text-[#A1A1AA]">WhatsApp Community</div>
               <div className="mt-1 text-sm font-semibold text-zinc-900 dark:text-white">
@@ -113,7 +113,7 @@ export function AboutPage({
                 }
               }}
               style={{ backgroundColor: accent }}
-              className="min-h-[40px] px-4 py-2 rounded-xl hover:opacity-90 text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 transition-opacity whitespace-nowrap"
+              className="min-h-[40px] px-4 py-2 rounded-xl hover:opacity-90 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 shrink-0 transition-opacity whitespace-nowrap"
             >
               <MessageCircle className="w-4 h-4" />
               <span>Join WhatsApp</span>
@@ -121,7 +121,7 @@ export function AboutPage({
             </a>
           </div>
 
-          <div className="rounded-xl bg-white dark:bg-[#212121] border border-zinc-200 dark:border-[#3A3A3A] p-5 flex items-center justify-between gap-4">
+          <div className="rounded-xl bg-white dark:bg-[#212121] border border-zinc-200 dark:border-[#3A3A3A] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="min-w-0">
               <div className="text-xs text-zinc-500 dark:text-[#A1A1AA]">Discord Server</div>
               <div className="mt-1 text-sm font-semibold text-zinc-900 dark:text-white">
@@ -133,7 +133,7 @@ export function AboutPage({
               onClick={() => {
                 if (!editorActive) openDiscordModal();
               }}
-              className="min-h-[40px] px-4 py-2 rounded-xl bg-zinc-900 dark:bg-[#303030] border border-zinc-300 dark:border-[#3A3A3A] text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 hover:bg-zinc-800 transition-colors cursor-pointer whitespace-nowrap"
+              className="min-h-[40px] px-4 py-2 rounded-xl bg-zinc-900 dark:bg-[#303030] border border-zinc-300 dark:border-[#3A3A3A] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 shrink-0 hover:bg-zinc-800 transition-colors cursor-pointer whitespace-nowrap"
             >
               <Disc className="w-4 h-4" style={{ color: accent }} />
               <span>Status</span>

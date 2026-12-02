@@ -108,7 +108,7 @@ export function ChangeReviewConfirmModal({
           </div>
         )}
 
-        <div className="flex items-center justify-end gap-2.5 pt-2">
+        <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2">
           <button
             type="button"
             disabled={loading}
@@ -162,7 +162,7 @@ export function UnsavedLeaveConfirmModal({
             </p>
           </div>
         </div>
-        <div className="flex justify-end gap-2 pt-2">
+        <div className="flex flex-wrap justify-end gap-2 pt-2">
           <button
             type="button"
             onClick={onStay}

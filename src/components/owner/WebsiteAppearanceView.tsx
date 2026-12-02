@@ -272,7 +272,7 @@ export function WebsiteAppearanceView({
             >
               {renderRealWebsitePreview(previewTheme)}
 
-              <div className="flex items-start justify-between gap-3 pt-1">
+              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 pt-1">
                 <div>
                   <div className="text-sm font-bold text-white flex items-center gap-2">
                     <span>{preset.title}</span>
@@ -312,7 +312,7 @@ export function WebsiteAppearanceView({
         >
           {renderRealWebsitePreview(draftTheme)}
 
-          <div className="flex items-start justify-between gap-3 pt-1">
+          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 pt-1">
             <div>
               <div className="text-sm font-bold text-white flex items-center gap-2">
                 <span>Custom</span>

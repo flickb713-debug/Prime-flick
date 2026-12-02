@@ -186,11 +186,12 @@ export function UserManagementView({ onFeedback }: UserManagementViewProps) {
             const isTargetOwner =
               u.staffRole === 'owner' || u.email.toLowerCase() === OWNER_EMAIL;
             const isTargetAdmin = u.staffRole === 'admin';
+            const hasCustomRole = Boolean(u.customRoleId);
             const isSelf = currentUser?.uid === u.uid;
             const canEditTarget =
               !isTargetOwner &&
               !isSelf &&
-              (isOwner || (permissions.manageUsers && !isTargetAdmin));
+              (isOwner || (permissions.manageUsers && !isTargetAdmin && !hasCustomRole));
             const form = getDraft(u);
             const dirty = Boolean(drafts[u.uid]);
             const saving = savingUid === u.uid;
@@ -249,7 +250,9 @@ export function UserManagementView({ onFeedback }: UserManagementViewProps) {
                         ? 'Primary Owner Protected'
                         : isSelf
                           ? 'Current Session (Self)'
-                          : 'Owner Required to Edit Admin'}
+                          : isTargetAdmin
+                            ? 'Owner Required to Edit Admin'
+                            : 'Owner Required (Custom Role)'}
                     </span>
                   </div>
                 ) : (

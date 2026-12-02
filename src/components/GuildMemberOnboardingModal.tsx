@@ -393,7 +393,7 @@ export function GuildMemberOnboardingModal() {
                   type="button"
                   disabled={Boolean(activeApplication)}
                   onClick={() => setStep('verify')}
-                  className="min-h-[48px] px-4 rounded-xl bg-[#DC143C] hover:bg-[#b91032] disabled:opacity-45 text-xs font-bold tracking-wider uppercase text-white transition-colors cursor-pointer"
+                  className="min-h-[48px] px-4 rounded-xl bg-[#DC143C] hover:bg-[#b91032] disabled:opacity-45 text-xs font-bold tracking-wider uppercase text-white transition-colors cursor-pointer disabled:cursor-not-allowed"
                 >
                   YES, I AM A MEMBER
                 </button>
@@ -405,6 +405,11 @@ export function GuildMemberOnboardingModal() {
                   NO, I AM NOT A MEMBER
                 </button>
               </div>
+              {activeApplication && (
+                <p className="text-[11px] text-amber-300/90">
+                  Submission disabled while your active application above is pending or under review.
+                </p>
+              )}
             </div>
           )}
 

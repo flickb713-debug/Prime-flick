@@ -83,8 +83,8 @@ export function LeaderboardPage({
           </h1>
           <p className="mt-1 text-sm text-zinc-600 dark:text-[#A1A1AA]">{pageCfg.subtitle}</p>
         </div>
-        <div className="flex items-center gap-2 text-xs font-mono-tabular text-zinc-500 dark:text-[#A1A1AA] bg-zinc-100 dark:bg-[#303030] px-3 py-1.5 rounded-xl border border-zinc-200 dark:border-[#3A3A3A]">
-          <Clock className="w-3.5 h-3.5" style={{ color: accent }} />
+        <div className="flex flex-wrap items-center gap-2 text-xs font-mono-tabular text-zinc-500 dark:text-[#A1A1AA] bg-zinc-100 dark:bg-[#303030] px-3 py-1.5 rounded-xl border border-zinc-200 dark:border-[#3A3A3A]">
+          <Clock className="w-3.5 h-3.5 shrink-0" style={{ color: accent }} />
           <span>Last Updated: {lastUpdatedText} (PKT)</span>
         </div>
       </div>
@@ -135,7 +135,7 @@ export function LeaderboardPage({
           style={{ backgroundColor: pageCfg.tableBgColor || undefined }}
           className="rounded-2xl bg-zinc-50 dark:bg-[#303030] border border-zinc-200 dark:border-[#3A3A3A] overflow-hidden"
         >
-          <div className="grid grid-cols-[64px_48px_1fr_140px] items-center gap-4 px-4 sm:px-6 py-3 border-b border-zinc-200 dark:border-[#3A3A3A] text-[11px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-[#A1A1AA]">
+          <div className="grid grid-cols-[42px_36px_1fr_84px] sm:grid-cols-[64px_48px_1fr_140px] items-center gap-2.5 sm:gap-4 px-3.5 sm:px-6 py-3 border-b border-zinc-200 dark:border-[#3A3A3A] text-[11px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-[#A1A1AA]">
             <div>Rank</div>
             <div>Avatar</div>
             <div>Player IGN</div>
@@ -155,7 +155,7 @@ export function LeaderboardPage({
                 return (
                   <div
                     key={member.uid}
-                    className="grid grid-cols-[64px_48px_1fr_140px] items-center gap-4 px-4 sm:px-6 py-3.5 hover:bg-zinc-100/80 dark:hover:bg-[#212121]/60 transition-colors"
+                    className="grid grid-cols-[42px_36px_1fr_84px] sm:grid-cols-[64px_48px_1fr_140px] items-center gap-2.5 sm:gap-4 px-3.5 sm:px-6 py-3.5 hover:bg-zinc-100/80 dark:hover:bg-[#212121]/60 transition-colors"
                   >
                     <div className="flex items-center gap-2">
                       <span

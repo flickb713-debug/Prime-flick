@@ -309,8 +309,8 @@ export function OwnerChatView() {
       }
     >
       {/* Top Bar */}
-      <div className="px-4 sm:px-5 py-3.5 bg-[#171717] border-b border-[#3A3A3A] flex items-center justify-between gap-3 shrink-0">
-        <div className="flex items-center gap-3 min-w-0">
+      <div className="px-4 sm:px-5 py-3.5 bg-[#171717] border-b border-[#3A3A3A] flex flex-wrap items-center justify-between gap-2.5 shrink-0">
+        <div className="flex items-center gap-2.5 min-w-0 flex-1">
           {fullscreen && (
             <button
               type="button"
@@ -333,7 +333,7 @@ export function OwnerChatView() {
               </span>
             </div>
             <p className="text-[11px] font-mono text-[#A1A1AA] truncate">
-              Groq AI · Text: openai/gpt-oss-120b · Vision: qwen/qwen3.8-27b
+              Groq AI · Text: openai/gpt-oss-120b · Vision: Verified Groq Vision Model
             </p>
           </div>
         </div>
@@ -346,12 +346,14 @@ export function OwnerChatView() {
           {fullscreen ? (
             <>
               <Minimize2 className="w-3.5 h-3.5 text-[#DC143C]" />
-              <span>Exit Full Screen</span>
+              <span className="hidden sm:inline">Exit Full Screen</span>
+              <span className="sm:hidden">Exit</span>
             </>
           ) : (
             <>
               <Maximize2 className="w-3.5 h-3.5 text-[#DC143C]" />
-              <span>Open in Full Screen</span>
+              <span className="hidden sm:inline">Open in Full Screen</span>
+              <span className="sm:hidden">Expand</span>
             </>
           )}
         </button>

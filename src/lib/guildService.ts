@@ -661,10 +661,32 @@ export async function logStaffActivity(
   detail: string,
   target = 'panel',
   result: 'success' | 'error' | 'blocked' = 'success',
-  actorRole = 'owner'
+  actorRole?: string
 ): Promise<void> {
   const user = auth.currentUser;
   if (!user || !user.emailVerified) return;
+  let resolvedRole = actorRole;
+  if (!resolvedRole) {
+    if (isUserOwner(user)) {
+      resolvedRole = 'owner';
+    } else {
+      try {
+        const userSnap = await getDoc(doc(db, 'users', user.uid));
+        if (userSnap.exists()) {
+          const ud = userSnap.data();
+          const base = typeof ud.staffRole === 'string' && ud.staffRole.trim() ? ud.staffRole.trim() : 'staff';
+          resolvedRole =
+            typeof ud.customRoleId === 'string' && ud.customRoleId.trim()
+              ? `${base}:${ud.customRoleId.trim()}`
+              : base;
+        } else {
+          resolvedRole = 'staff';
+        }
+      } catch {
+        resolvedRole = 'staff';
+      }
+    }
+  }
   const id = `log_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
   try {
     await setDoc(doc(db, 'activity_logs', id), {
@@ -673,7 +695,7 @@ export async function logStaffActivity(
       detail: detail.slice(0, 500),
       actorEmail: (user.email || OWNER_EMAIL).slice(0, 128),
       actorUid: user.uid,
-      actorRole: actorRole.slice(0, 64),
+      actorRole: resolvedRole.slice(0, 64),
       target: target.slice(0, 128),
       result,
       createdAt: serverTimestamp(),
@@ -1135,6 +1157,15 @@ export async function rejectGuildMemberRequest(
     const snap = await getDoc(reqRef);
     if (!snap.exists()) throw new Error('Application record not found.');
     const d = snap.data();
+    const prevStatus = normalizeApplicationStatus(d.status);
+    if (prevStatus === 'approved') {
+      throw new Error(
+        'This application was already accepted onto the guild roster and cannot be rejected.'
+      );
+    }
+    if (prevStatus === 'rejected') {
+      throw new Error('This application has already been rejected.');
+    }
     const cleanNotes =
       notes !== undefined ? (notes ? notes.trim().slice(0, 500) : null) : d.notes || null;
     const history = buildHistoryArray(d.history, {
@@ -1165,7 +1196,15 @@ export async function rejectGuildMemberRequest(
       'success'
     );
   } catch (error) {
-    if (error instanceof Error && error.message.includes('not found')) throw error;
+    if (
+      error instanceof Error &&
+      !(error as { code?: string }).code &&
+      (error.message.includes('not found') ||
+        error.message.includes('already') ||
+        error.message.includes('cannot'))
+    ) {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
@@ -1184,6 +1223,19 @@ export async function cancelGuildMemberRequest(
     const snap = await getDoc(reqRef);
     if (!snap.exists()) throw new Error('Application record not found.');
     const d = snap.data();
+    const prevStatus = normalizeApplicationStatus(d.status);
+    if (prevStatus === 'approved') {
+      throw new Error(
+        'Accepted applications cannot be cancelled. Remove the player from Player Management if needed.'
+      );
+    }
+    if (prevStatus === 'cancelled') {
+      throw new Error('This application has already been cancelled.');
+    }
+    if (prevStatus === 'rejected' && !isUserOwner(user)) {
+      throw new Error('Rejected applications cannot be cancelled.');
+    }
+
     const isSelf = d.userUid === user.uid;
     const cleanNotes = notes ? notes.trim().slice(0, 500) : d.notes || null;
 
@@ -1223,7 +1275,15 @@ export async function cancelGuildMemberRequest(
       );
     }
   } catch (error) {
-    if (error instanceof Error && error.message.includes('not found')) throw error;
+    if (
+      error instanceof Error &&
+      !(error as { code?: string }).code &&
+      (error.message.includes('not found') ||
+        error.message.includes('already') ||
+        error.message.includes('cannot'))
+    ) {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
@@ -1341,6 +1401,9 @@ export async function updateUserRoleAndStatus(input: {
     const existing = snap.data();
     if (existing.staffRole === 'owner' || existing.email?.toLowerCase() === OWNER_EMAIL) {
       throw new Error('The primary Owner account cannot be modified or disabled.');
+    }
+    if (!ownerFlag && existing.customRoleId) {
+      throw new Error('Only the Guild Owner can modify accounts assigned a custom RBAC role.');
     }
 
     const payload: Record<string, unknown> = {
