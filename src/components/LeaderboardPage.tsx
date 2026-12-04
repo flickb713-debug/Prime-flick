@@ -1,28 +1,41 @@
-import React, { useMemo, useState } from 'react';
-import { Clock, Search, Trophy } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Clock, Search, ShieldCheck, Trophy } from 'lucide-react';
 import { useGuild } from '../context/GuildContext';
+import { resolvePublicAssetUrl } from '../lib/apiConfig';
 import type { GuildMember, SiteConfig } from '../types/guild';
+import { PrimeFlickEmblem } from './PrimeFlickLogo';
 
-function LeaderboardAvatar({ member }: { member: GuildMember }) {
+function LeaderboardAvatar({
+  member,
+  fallbackAvatarUrl,
+  logoUrl,
+}: {
+  member: Pick<GuildMember, 'ign' | 'avatarUrl'>;
+  fallbackAvatarUrl?: string | null;
+  logoUrl?: string | null;
+}) {
+  const resolvedSrc = resolvePublicAssetUrl(member.avatarUrl || fallbackAvatarUrl || null);
   const [failed, setFailed] = useState(false);
 
-  if (member.avatarUrl && !failed) {
+  useEffect(() => {
+    setFailed(false);
+  }, [resolvedSrc]);
+
+  if (resolvedSrc && !failed) {
     return (
       <img
-        src={member.avatarUrl}
+        src={resolvedSrc}
         alt={`${member.ign} avatar`}
         referrerPolicy="no-referrer"
         onError={() => setFailed(true)}
-        className="w-9 h-9 rounded-lg object-cover border border-zinc-200 dark:border-[#3A3A3A] bg-[#171717] shrink-0"
+        className="w-9 h-9 aspect-square rounded-lg object-cover object-center border border-zinc-200 dark:border-[#3A3A3A] bg-[#171717] shrink-0"
       />
     );
   }
 
   return (
-    <div className="w-9 h-9 rounded-lg border border-zinc-200 dark:border-[#3A3A3A] bg-zinc-200/80 dark:bg-[#212121] flex items-center justify-center shrink-0">
-      <span className="font-display font-bold text-xs text-zinc-700 dark:text-zinc-200">
-        {member.ign.slice(0, 2).toUpperCase() || 'PF'}
-      </span>
+    <div className="w-9 h-9 aspect-square rounded-lg border border-zinc-200 dark:border-[#3A3A3A] bg-zinc-200/80 dark:bg-[#212121] flex items-center justify-center p-1 shrink-0">
+      <PrimeFlickEmblem size={22} customUrl={logoUrl || null} />
     </div>
   );
 }
@@ -40,16 +53,31 @@ export function LeaderboardPage({
   selectedTargetId = null,
   onSelectEditorTarget,
 }: LeaderboardPageProps) {
-  const { activeMembers, guildSettings, loadingData, siteConfig: liveConfig } = useGuild();
+  const {
+    activeMembers,
+    guildSettings,
+    loadingData,
+    user,
+    verifiedMember,
+    userProfile,
+    siteConfig: liveConfig,
+  } = useGuild();
   const [searchQuery, setSearchQuery] = useState('');
 
   const config = previewConfig || liveConfig;
   const pageCfg = config.leaderboardPage;
   const accent = config.theme.accentColor || '#DC143C';
+  const myFfProfile = userProfile?.freeFireProfile ?? null;
+  const myAvatarUrl = verifiedMember?.avatarUrl || myFfProfile?.avatarUrl || null;
 
   const rankedMembers = useMemo(() => {
     return [...activeMembers].sort((a, b) => (b.totalGlory ?? 0) - (a.totalGlory ?? 0));
   }, [activeMembers]);
+
+  const myRankIndex = useMemo(() => {
+    if (!verifiedMember) return -1;
+    return rankedMembers.findIndex((m) => m.uid === verifiedMember.uid);
+  }, [rankedMembers, verifiedMember]);
 
   const filteredRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -99,6 +127,46 @@ export function LeaderboardPage({
           className="w-full min-h-[44px] pl-10 pr-4 py-2 rounded-xl bg-zinc-50 dark:bg-[#303030] border border-zinc-200 dark:border-[#3A3A3A] text-sm text-zinc-900 dark:text-white placeholder:text-zinc-400 focus:outline-none focus:border-[#DC143C]"
         />
       </div>
+
+      {!editorActive && (verifiedMember || myFfProfile) && (
+        <div className="rounded-2xl bg-zinc-900 dark:bg-[#171717] border border-zinc-200 dark:border-[#3A3A3A] px-4 py-3 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <LeaderboardAvatar
+              member={{
+                ign: verifiedMember?.ign || myFfProfile?.ign || 'Player',
+                avatarUrl: myAvatarUrl,
+              }}
+              logoUrl={config.branding.logoUrl || null}
+            />
+            <div className="min-w-0">
+              <div className="text-xs font-bold text-white truncate">
+                {verifiedMember?.ign || myFfProfile?.ign || 'Not detected'}
+              </div>
+              <div className="text-[11px] font-mono-tabular text-zinc-400 truncate">
+                UID: {verifiedMember?.uid || myFfProfile?.uid || 'Not detected'}
+              </div>
+            </div>
+          </div>
+
+          <div className="shrink-0 text-right">
+            {verifiedMember ? (
+              <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-400">
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>
+                  {myRankIndex >= 0
+                    ? `Rank #${String(myRankIndex + 1).padStart(2, '0')} · ${(verifiedMember.totalGlory ?? 0).toLocaleString()} Glory`
+                    : 'Verified Member'}
+                </span>
+              </div>
+            ) : (
+              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-300">
+                <Clock className="w-3.5 h-3.5" />
+                <span>Pending Verification</span>
+              </span>
+            )}
+          </div>
+        </div>
+      )}
 
       {loadingData && (
         <div className="rounded-2xl bg-zinc-50 dark:bg-[#303030] border border-zinc-200 dark:border-[#3A3A3A] p-4 space-y-2.5">
@@ -173,7 +241,16 @@ export function LeaderboardPage({
                     </div>
 
                     <div>
-                      <LeaderboardAvatar member={member} />
+                      <LeaderboardAvatar
+                        member={member}
+                        fallbackAvatarUrl={
+                          (user && member.userUid === user.uid) ||
+                          (verifiedMember && member.uid === verifiedMember.uid)
+                            ? myAvatarUrl
+                            : null
+                        }
+                        logoUrl={config.branding.logoUrl || null}
+                      />
                     </div>
 
                     <div className="min-w-0">

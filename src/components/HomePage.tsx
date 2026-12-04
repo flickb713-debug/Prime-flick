@@ -1,12 +1,16 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ArrowUpRight,
   Check,
+  Clock,
   Copy,
   Disc,
+  Heart,
   MapPin,
   MessageCircle,
+  RotateCcw,
   Shield,
+  ShieldCheck,
   Trophy,
   Users,
 } from 'lucide-react';
@@ -50,12 +54,34 @@ export function HomePage({
     loadingData,
     openDiscordModal,
     setActivePage,
+    verifiedMember,
+    userProfile,
+    setOnboardingModalOpen,
+    reprocessingProfile,
+    reprocessError,
+    reprocessSuccessMsg,
+    reprocessSavedProfileNow,
     siteConfig: liveConfig,
   } = useGuild();
 
   const config = previewConfig || liveConfig;
   const [copiedId, setCopiedId] = useState(false);
   const [backdropFailed, setBackdropFailed] = useState(false);
+  const [profileBannerFailed, setProfileBannerFailed] = useState(false);
+  const [profileAvatarFailed, setProfileAvatarFailed] = useState(false);
+
+  const ffProfile = userProfile?.freeFireProfile ?? null;
+  const pendingFfProfile = !verifiedMember ? ffProfile : null;
+  const activeProfileBannerRaw = verifiedMember?.bannerUrl || ffProfile?.bannerUrl || null;
+  const activeProfileAvatarRaw = verifiedMember?.avatarUrl || ffProfile?.avatarUrl || null;
+
+  useEffect(() => {
+    setProfileBannerFailed(false);
+  }, [activeProfileBannerRaw]);
+
+  useEffect(() => {
+    setProfileAvatarFailed(false);
+  }, [activeProfileAvatarRaw]);
 
   const accent = config.theme.accentColor || '#DC143C';
   const radiusCls = RADIUS_CLASS[config.theme.cardRadius || '2xl'];
@@ -488,5 +514,198 @@ export function HomePage({
     return null;
   };
 
-  return <div className={spacingCls}>{config.sections.map((section) => renderSection(section))}</div>;
+  const resolvedProfileBanner = activeProfileBannerRaw
+    ? resolvePublicAssetUrl(activeProfileBannerRaw)
+    : null;
+  const resolvedProfileAvatar = activeProfileAvatarRaw
+    ? resolvePublicAssetUrl(activeProfileAvatarRaw)
+    : null;
+
+  const displayProfile = verifiedMember
+    ? {
+        ign: verifiedMember.ign,
+        uid: verifiedMember.uid,
+        level: verifiedMember.level,
+        role: verifiedMember.role,
+        totalGlory: verifiedMember.totalGlory,
+        otherDetails: ffProfile?.otherDetails ?? null,
+        verified: true,
+      }
+    : pendingFfProfile
+      ? {
+          ign: pendingFfProfile.ign,
+          uid: pendingFfProfile.uid,
+          level: pendingFfProfile.level,
+          role: null,
+          totalGlory: null,
+          otherDetails: pendingFfProfile.otherDetails ?? null,
+          verified: false,
+        }
+      : null;
+
+  return (
+    <div className={spacingCls}>
+      {displayProfile && !editorActive && (
+        <section
+          aria-label={
+            displayProfile.verified
+              ? 'Verified Free Fire Player Profile'
+              : 'Free Fire Player Profile (Pending Verification)'
+          }
+          className={`relative overflow-hidden ${radiusCls} border border-zinc-200 dark:border-[#3A3A3A] bg-zinc-900 dark:bg-[#171717] shadow-xl`}
+        >
+          {/* Profile Banner Area (Real extracted wide banner in 3:1 responsive container — never stretched) */}
+          <div className="relative w-full aspect-[3/1] min-h-[104px] max-h-44 bg-gradient-to-r from-[#18070B] via-[#2A0912] to-[#111114] overflow-hidden">
+            {resolvedProfileBanner && !profileBannerFailed ? (
+              <img
+                src={resolvedProfileBanner}
+                alt={`${displayProfile.ign} profile banner`}
+                referrerPolicy="no-referrer"
+                onError={() => setProfileBannerFailed(true)}
+                className="w-full h-full object-cover object-center"
+              />
+            ) : (
+              <div className="absolute top-3 left-3 px-2 py-0.5 rounded bg-black/55 border border-zinc-800 text-[10px] font-mono text-zinc-400">
+                Banner: Not detected
+              </div>
+            )}
+            <div
+              className="absolute inset-0 bg-gradient-to-t from-[#171717] via-[#171717]/35 to-transparent"
+              aria-hidden="true"
+            />
+            {displayProfile.verified ? (
+              <div className="absolute top-3 right-3 px-2.5 py-1 rounded-lg bg-black/75 border border-emerald-500/40 text-[11px] font-semibold text-emerald-300 inline-flex items-center gap-1.5 backdrop-blur-sm">
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>Verified Free Fire Profile</span>
+              </div>
+            ) : (
+              <div className="absolute top-3 right-3 px-2.5 py-1 rounded-lg bg-black/75 border border-amber-500/45 text-[11px] font-semibold text-amber-300 inline-flex items-center gap-1.5 backdrop-blur-sm">
+                <Clock className="w-3.5 h-3.5" />
+                <span>Pending Verification</span>
+              </div>
+            )}
+          </div>
+
+          <div className="relative px-4 pb-5 sm:px-7 sm:pb-6 -mt-10 sm:-mt-12 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+            <div className="flex items-end gap-3.5 sm:gap-4 min-w-0">
+              {resolvedProfileAvatar && !profileAvatarFailed ? (
+                <img
+                  src={resolvedProfileAvatar}
+                  alt={`${displayProfile.ign} avatar`}
+                  referrerPolicy="no-referrer"
+                  onError={() => setProfileAvatarFailed(true)}
+                  className="w-20 h-20 sm:w-24 sm:h-24 aspect-square rounded-2xl object-cover object-center border-2 border-[#171717] ring-2 ring-[#DC143C]/65 bg-[#111114] shrink-0 shadow-lg"
+                />
+              ) : (
+                <div className="w-20 h-20 sm:w-24 sm:h-24 aspect-square rounded-2xl border-2 border-[#171717] ring-2 ring-[#DC143C]/50 bg-[#111114] flex items-center justify-center shrink-0 shadow-lg p-2">
+                  <PrimeFlickEmblem
+                    size={58}
+                    customUrl={config.branding.logoUrl || null}
+                  />
+                </div>
+              )}
+
+              <div className="min-w-0 pt-2">
+                <h2 className="text-xl sm:text-2xl font-display font-bold text-white truncate">
+                  {displayProfile.ign}
+                </h2>
+                <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-zinc-400">
+                  <span className="font-mono-tabular text-zinc-300">
+                    ID: {displayProfile.uid}
+                  </span>
+                  {displayProfile.role && (
+                    <span className="px-2 py-0.5 rounded bg-[#27272A] border border-[#3A3A3A] text-zinc-200 font-medium">
+                      {displayProfile.role}
+                    </span>
+                  )}
+                  <span className="font-mono-tabular">
+                    {displayProfile.level !== null ? `Lvl ${displayProfile.level}` : 'Level: Not detected'}
+                  </span>
+                  {displayProfile.totalGlory !== null && (
+                    <span className="font-mono-tabular text-emerald-400 font-semibold">
+                      Glory: {displayProfile.totalGlory.toLocaleString()}
+                    </span>
+                  )}
+                  {displayProfile.otherDetails?.guildName && (
+                    <span className="text-zinc-300">
+                      Guild: {displayProfile.otherDetails.guildName}
+                    </span>
+                  )}
+                  {displayProfile.otherDetails?.likes !== null &&
+                    displayProfile.otherDetails?.likes !== undefined && (
+                      <span className="inline-flex items-center gap-1 font-mono-tabular text-zinc-300">
+                        <Heart className="w-3 h-3 text-[#DC143C]" />
+                        {displayProfile.otherDetails.likes.toLocaleString()}
+                      </span>
+                    )}
+                  {displayProfile.otherDetails?.rank && (
+                    <span className="text-amber-300 font-medium">
+                      {displayProfile.otherDetails.rank}
+                    </span>
+                  )}
+                  {displayProfile.otherDetails?.extraInfo && (
+                    <span className="text-zinc-400">
+                      {displayProfile.otherDetails.extraInfo}
+                    </span>
+                  )}
+                </div>
+                {!displayProfile.verified && (
+                  <p className="mt-1.5 text-[11px] text-amber-300/90">
+                    Pending Verification — UID &amp; profile authenticity check is in progress.
+                  </p>
+                )}
+                {reprocessingProfile && (
+                  <p className="mt-1.5 text-[11px] text-zinc-300">
+                    Reprocessing saved Free Fire screenshot to extract verified square avatar &amp; banner...
+                  </p>
+                )}
+                {reprocessError && (
+                  <p className="mt-1.5 text-[11px] text-red-300">{reprocessError}</p>
+                )}
+                {reprocessSuccessMsg && (
+                  <p className="mt-1.5 text-[11px] text-emerald-300">{reprocessSuccessMsg}</p>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {ffProfile?.screenshotUrl && (
+                <button
+                  type="button"
+                  disabled={reprocessingProfile}
+                  onClick={() => void reprocessSavedProfileNow()}
+                  className="min-h-[44px] px-3.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-[#3A3A3A] hover:border-[#DC143C] text-xs font-semibold text-zinc-200 hover:text-white inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-55 transition-colors"
+                >
+                  <RotateCcw className={`w-3.5 h-3.5 text-[#DC143C] ${reprocessingProfile ? 'animate-spin' : ''}`} />
+                  <span>{reprocessingProfile ? 'Fixing...' : 'Fix Avatar & Banner'}</span>
+                </button>
+              )}
+
+              {displayProfile.verified ? (
+                <button
+                  type="button"
+                  onClick={() => goPage('player')}
+                  className="min-h-[44px] px-4 rounded-xl bg-[#27272A] hover:bg-[#323236] border border-[#3A3A3A] hover:border-[#DC143C] text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 transition-colors"
+                >
+                  <span>View Players Roster</span>
+                  <ArrowUpRight className="w-3.5 h-3.5 text-[#DC143C]" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setOnboardingModalOpen(true)}
+                  className="min-h-[44px] px-4 rounded-xl bg-[#27272A] hover:bg-[#323236] border border-[#3A3A3A] hover:border-[#DC143C] text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 transition-colors"
+                >
+                  <span>Verification Status</span>
+                  <ArrowUpRight className="w-3.5 h-3.5 text-[#DC143C]" />
+                </button>
+              )}
+            </div>
+          </div>
+        </section>
+      )}
+
+      {config.sections.map((section) => renderSection(section))}
+    </div>
+  );
 }

@@ -50,3 +50,102 @@
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(161, 161, 170, 0.45);
 }
+
+@keyframes pfLogoReveal {
+  0% {
+    opacity: 0;
+    transform: scale(0.84) translate3d(0, 14px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translate3d(0, 0, 0);
+  }
+}
+
+@keyframes pfTitleReveal {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes pfLightDriftA {
+  0%, 100% {
+    transform: translate3d(-6%, -4%, 0) scale(1);
+    opacity: 0.36;
+  }
+  50% {
+    transform: translate3d(8%, 6%, 0) scale(1.1);
+    opacity: 0.56;
+  }
+}
+
+@keyframes pfLightDriftB {
+  0%, 100% {
+    transform: translate3d(6%, 6%, 0) scale(1.04);
+    opacity: 0.28;
+  }
+  50% {
+    transform: translate3d(-8%, -5%, 0) scale(0.96);
+    opacity: 0.48;
+  }
+}
+
+@keyframes pfCrimsonGlow {
+  0%, 100% {
+    opacity: 0.48;
+    transform: scale(0.96);
+  }
+  50% {
+    opacity: 0.85;
+    transform: scale(1.06);
+  }
+}
+
+.pf-anim-logo {
+  animation: pfLogoReveal 760ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+.pf-anim-title {
+  animation: pfTitleReveal 680ms cubic-bezier(0.22, 1, 0.36, 1) 180ms both;
+  will-change: transform, opacity;
+}
+
+.pf-anim-cta {
+  animation: pfTitleReveal 680ms cubic-bezier(0.22, 1, 0.36, 1) 320ms both;
+  will-change: transform, opacity;
+}
+
+.pf-light-drift-a {
+  animation: pfLightDriftA 11s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.pf-light-drift-b {
+  animation: pfLightDriftB 14s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.pf-crimson-glow {
+  animation: pfCrimsonGlow 4.2s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pf-anim-logo,
+  .pf-anim-title,
+  .pf-anim-cta,
+  .pf-light-drift-a,
+  .pf-light-drift-b,
+  .pf-crimson-glow {
+    animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+  }
+}
+

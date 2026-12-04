@@ -18,6 +18,7 @@ import {
   DEFAULT_GUILD_SETTINGS,
   ensureOwnerBootstrapData,
   isUserOwner,
+  reprocessMySavedProfile,
   subscribeActivityLogs,
   subscribeAllUsers,
   subscribeGuildMemberRequests,
@@ -109,6 +110,17 @@ interface GuildContextValue {
   rbacRoles: RbacRoleDefinition[];
   allUsers: AppUserProfile[];
   myMemberRequests: GuildMemberRequest[];
+  activeApplication: GuildMemberRequest | null;
+  latestClosedApplication: GuildMemberRequest | null;
+  verifiedMember: GuildMember | null;
+  membersLoaded: boolean;
+  userProfileLoaded: boolean;
+  ownerBypassedOnboarding: boolean;
+  setOwnerBypassedOnboarding: (bypass: boolean) => void;
+  reprocessingProfile: boolean;
+  reprocessError: string | null;
+  reprocessSuccessMsg: string | null;
+  reprocessSavedProfileNow: () => Promise<void>;
   authError: string | null;
   signInGoogle: () => Promise<void>;
   signOutUser: () => Promise<void>;
@@ -166,6 +178,11 @@ export function GuildProvider({ children }: { children: React.ReactNode }) {
   const [ownerPermissionError, setOwnerPermissionError] = useState<string | null>(null);
   const [loadingData, setLoadingData] = useState(true);
   const [membersLoaded, setMembersLoaded] = useState(false);
+  const [userProfileLoaded, setUserProfileLoaded] = useState(false);
+  const [ownerBypassedOnboarding, setOwnerBypassedOnboarding] = useState(false);
+  const [reprocessingProfile, setReprocessingProfile] = useState(false);
+  const [reprocessError, setReprocessError] = useState<string | null>(null);
+  const [reprocessSuccessMsg, setReprocessSuccessMsg] = useState<string | null>(null);
 
   const [guildSettings, setGuildSettings] = useState<GuildSettings>(DEFAULT_GUILD_SETTINGS);
   const [siteConfig, setSiteConfig] = useState<SiteConfig>(DEFAULT_SITE_CONFIG);
@@ -174,8 +191,8 @@ export function GuildProvider({ children }: { children: React.ReactNode }) {
   const [ownerChatMessages, setOwnerChatMessages] = useState<OwnerChatMessage[]>([]);
   const [activityLogs, setActivityLogs] = useState<ActivityLogEntry[]>([]);
 
-  const promptedUidRef = useRef<string | null>(null);
   const bootstrappedUidRef = useRef<string | null>(null);
+  const reprocessedAttemptedUidRef = useRef<string | null>(null);
   const lastDefaultModeRef = useRef<'dark' | 'light' | null>(null);
 
   // Sync theme mode & siteConfig CSS variables / fonts / SEO metadata
@@ -251,9 +268,9 @@ export function GuildProvider({ children }: { children: React.ReactNode }) {
         setIsOwner(ownerFlag);
 
         if (!nextUser) {
-          promptedUidRef.current = null;
           bootstrappedUidRef.current = null;
           setOnboardingModalOpen(false);
+          setOwnerBypassedOnboarding(false);
           setUserProfile(null);
           setRbacRoles([]);
           setAllUsers([]);
@@ -293,20 +310,24 @@ export function GuildProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (!authReady || !user || !user.emailVerified) {
       setUserProfile(null);
+      setUserProfileLoaded(false);
       setMyMemberRequests([]);
       return;
     }
 
+    setUserProfileLoaded(false);
     const unsubProfile = subscribeMyUserProfile(
       user.uid,
       (prof) => {
         setUserProfile(prof);
+        setUserProfileLoaded(true);
         if (prof?.disabled && !isUserOwner(user)) {
           setAuthError('Your account access has been disabled by the Guild Owner.');
         }
       },
       (err) => {
         console.warn('User profile subscription notice:', err.message);
+        setUserProfileLoaded(true);
       }
     );
 
@@ -324,6 +345,40 @@ export function GuildProvider({ children }: { children: React.ReactNode }) {
     };
   }, [authReady, user]);
 
+  const reprocessSavedProfileNow = async () => {
+    if (!user || !user.emailVerified || reprocessingProfile) return;
+    setReprocessingProfile(true);
+    setReprocessError(null);
+    setReprocessSuccessMsg(null);
+    try {
+      const updated = await reprocessMySavedProfile();
+      setReprocessSuccessMsg(
+        `Updated verified avatar & wide banner for ${updated.ign} (UID: ${updated.uid}).`
+      );
+    } catch (err) {
+      setReprocessError(
+        err instanceof Error
+          ? err.message
+          : 'Could not reprocess saved screenshot. Upload a clearer Free Fire profile screenshot.'
+      );
+    } finally {
+      setReprocessingProfile(false);
+    }
+  };
+
+  // Automatically reprocess legacy pre-v3 saved screenshots once per signed-in session
+  useEffect(() => {
+    if (!authReady || !user || !user.emailVerified || !userProfileLoaded) return;
+    const ff = userProfile?.freeFireProfile;
+    if (!ff || !ff.screenshotUrl) return;
+    if (typeof ff.modelUsed === 'string' && ff.modelUsed.includes('#v3')) return;
+    if (reprocessedAttemptedUidRef.current === user.uid) return;
+
+    reprocessedAttemptedUidRef.current = user.uid;
+    void reprocessSavedProfileNow();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authReady, user?.uid, userProfileLoaded, userProfile?.freeFireProfile?.screenshotUrl, userProfile?.freeFireProfile?.modelUsed]);
+
   // Compute effective RBAC permissions
   const effectiveAccess = useMemo(() => {
     return resolveEffectiveAccess({
@@ -337,18 +392,39 @@ export function GuildProvider({ children }: { children: React.ReactNode }) {
   const permissions: RolePermissionSet = effectiveAccess.permissions;
   const hasPanelAccess = Boolean(user?.emailVerified) && (isOwner || permissions.accessPanel);
 
-  // Automatically show onboarding once per session for verified non-staff / non-owner users not yet in roster
-  useEffect(() => {
-    if (!authReady || !membersLoaded || !user || !user.emailVerified || isOwner) return;
-    if (effectiveAccess.disabled) return;
-    if (promptedUidRef.current === user.uid) return;
+  // Resolve verified player profile linked strictly to this signed-in Firebase UID
+  const activeMembers = useMemo(() => members.filter((m) => m.status === 'active'), [members]);
 
-    const alreadyMember = members.some((m) => m.userUid && m.userUid === user.uid);
-    promptedUidRef.current = user.uid;
-    if (!alreadyMember && effectiveAccess.staffRole === 'member') {
-      setOnboardingModalOpen(true);
+  const activeApplication = useMemo(
+    () =>
+      myMemberRequests.find((r) => r.status === 'pending' || r.status === 'under_review') || null,
+    [myMemberRequests]
+  );
+
+  const latestClosedApplication = useMemo(
+    () =>
+      myMemberRequests.find(
+        (r) => r.status === 'approved' || r.status === 'rejected' || r.status === 'cancelled'
+      ) || null,
+    [myMemberRequests]
+  );
+
+  const verifiedMember = useMemo(() => {
+    if (!user || !user.emailVerified) return null;
+    const directMatch = members.find(
+      (m) => m.verified === true && m.status === 'active' && m.userUid === user.uid
+    );
+    if (directMatch) return directMatch;
+
+    const approvedReq = myMemberRequests.find((r) => r.status === 'approved' && r.uid);
+    if (approvedReq) {
+      const reqMatch = members.find(
+        (m) => m.verified === true && m.status === 'active' && m.uid === approvedReq.uid
+      );
+      if (reqMatch) return reqMatch;
     }
-  }, [authReady, membersLoaded, user, isOwner, members, effectiveAccess.staffRole, effectiveAccess.disabled]);
+    return null;
+  }, [user, members, myMemberRequests]);
 
   // Public listeners: guild settings, live website config & approved members
   useEffect(() => {
@@ -571,8 +647,6 @@ export function GuildProvider({ children }: { children: React.ReactNode }) {
     await signOutUser();
   };
 
-  const activeMembers = members.filter((m) => m.status === 'active');
-
   return (
     <GuildContext.Provider
       value={{
@@ -605,6 +679,17 @@ export function GuildProvider({ children }: { children: React.ReactNode }) {
         rbacRoles,
         allUsers,
         myMemberRequests,
+        activeApplication,
+        latestClosedApplication,
+        verifiedMember,
+        membersLoaded,
+        userProfileLoaded,
+        ownerBypassedOnboarding,
+        setOwnerBypassedOnboarding,
+        reprocessingProfile,
+        reprocessError,
+        reprocessSuccessMsg,
+        reprocessSavedProfileNow,
         authError,
         signInGoogle,
         signOutUser,

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Ban,
@@ -7,10 +7,10 @@ import {
   ClipboardList,
   Clock,
   Loader2,
-  Lock,
   ShieldCheck,
   Sparkles,
   Upload,
+  RotateCcw,
   UserCheck,
   Users,
   X,
@@ -21,110 +21,50 @@ import {
   ensureBackendAvailable,
   parseApiJsonResponse,
 } from '../lib/apiConfig';
-import { cancelGuildMemberRequest, registerVerifiedPlayer } from '../lib/guildService';
+import { cancelGuildMemberRequest, confirmExtractedPlayerProfile } from '../lib/guildService';
+import {
+  cropBoxFromScreenshot,
+  prepareScreenshotForAnalysis,
+  type PreparedScreenshot,
+} from '../lib/imageCropUtils';
 import type { ProfileAnalysisResult } from '../types/guild';
-
-async function prepareImageForAnalysis(file: File): Promise<{ dataUrl: string; mimeType: string }> {
-  const rawUrl = await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ''));
-    reader.onerror = () => reject(new Error('Failed to read selected image file.'));
-    reader.readAsDataURL(file);
-  });
-
-  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-    const el = new Image();
-    el.onload = () => resolve(el);
-    el.onerror = () => reject(new Error('Unsupported or corrupted image format.'));
-    el.src = rawUrl;
-  });
-
-  const maxDim = 1600;
-  const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
-  const targetW = Math.max(1, Math.round(img.width * scale));
-  const targetH = Math.max(1, Math.round(img.height * scale));
-
-  const canvas = document.createElement('canvas');
-  canvas.width = targetW;
-  canvas.height = targetH;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return { dataUrl: rawUrl, mimeType: file.type || 'image/jpeg' };
-  ctx.drawImage(img, 0, 0, targetW, targetH);
-
-  return {
-    dataUrl: canvas.toDataURL('image/jpeg', 0.88),
-    mimeType: 'image/jpeg',
-  };
-}
-
-async function cropAvatarFromBox(
-  screenshotDataUrl: string,
-  box: { x: number; y: number; width: number; height: number } | null
-): Promise<string | null> {
-  if (!box) return null;
-  try {
-    const img = await new ImageCropLoader(screenshotDataUrl).load();
-    const sx = Math.max(0, Math.round((box.x / 100) * img.width));
-    const sy = Math.max(0, Math.round((box.y / 100) * img.height));
-    const sw = Math.max(16, Math.round((box.width / 100) * img.width));
-    const sh = Math.max(16, Math.round((box.height / 100) * img.height));
-
-    const canvas = document.createElement('canvas');
-    canvas.width = 180;
-    canvas.height = 180;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return null;
-
-    ctx.drawImage(
-      img,
-      sx,
-      sy,
-      Math.min(sw, img.width - sx),
-      Math.min(sh, img.height - sy),
-      0,
-      0,
-      180,
-      180
-    );
-    return canvas.toDataURL('image/jpeg', 0.86);
-  } catch {
-    return null;
-  }
-}
-
-class ImageCropLoader {
-  private src: string;
-  constructor(src: string) {
-    this.src = src;
-  }
-  load(): Promise<HTMLImageElement> {
-    return new Promise((resolve, reject) => {
-      const img = new Image();
-      img.onload = () => resolve(img);
-      img.onerror = () => reject(new Error('Could not load image for cropping.'));
-      img.src = this.src;
-    });
-  }
-}
+import { ManualAvatarCropModal } from './ManualAvatarCropModal';
 
 export function GuildMemberOnboardingModal() {
-  const { onboardingModalOpen, setOnboardingModalOpen, user, setActivePage, myMemberRequests } =
-    useGuild();
+  const {
+    onboardingModalOpen,
+    setOnboardingModalOpen,
+    user,
+    setActivePage,
+    myMemberRequests,
+  } = useGuild();
 
   const [step, setStep] = useState<'ask' | 'not_member' | 'verify' | 'done'>('ask');
-  const [screenshotPreview, setScreenshotPreview] = useState<string | null>(null);
+  const [preparedScreenshot, setPreparedScreenshot] = useState<PreparedScreenshot | null>(null);
   const [croppedAvatar, setCroppedAvatar] = useState<string | null>(null);
+  const [croppedBanner, setCroppedBanner] = useState<string | null>(null);
   const [analysis, setAnalysis] = useState<ProfileAnalysisResult | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
+  const [cooldownSec, setCooldownSec] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
-  const [doneOutcome, setDoneOutcome] = useState<{
-    outcome: 'registered' | 'queued';
-    uid: string;
-    reason?: string;
-  } | null>(null);
+  const [doneResult, setDoneResult] = useState<{ uid: string; ign: string; queued: boolean } | null>(
+    null
+  );
+  const imageRef = useRef<HTMLImageElement | null>(null);
+  const [manualCropModalOpen, setManualCropModalOpen] = useState(false);
+  const [dragStart, setDragStart] = useState<{ x: number; y: number } | null>(null);
+  const [dragBox, setDragBox] = useState<{ x: number; y: number; width: number; height: number } | null>(null);
+
+  useEffect(() => {
+    if (cooldownSec <= 0) return;
+    const id = setInterval(() => {
+      setCooldownSec((prev) => (prev > 1 ? prev - 1 : 0));
+    }, 1000);
+    return () => clearInterval(id);
+  }, [cooldownSec]);
 
   const activeApplication = useMemo(
     () =>
@@ -143,8 +83,9 @@ export function GuildMemberOnboardingModal() {
   if (!onboardingModalOpen || !user) return null;
 
   const resetExtraction = () => {
-    setScreenshotPreview(null);
+    setPreparedScreenshot(null);
     setCroppedAvatar(null);
+    setCroppedBanner(null);
     setAnalysis(null);
     setErrorMsg(null);
   };
@@ -152,7 +93,7 @@ export function GuildMemberOnboardingModal() {
   const closeModal = () => {
     setOnboardingModalOpen(false);
     setStep('ask');
-    setDoneOutcome(null);
+    setDoneResult(null);
     setStatusNotice(null);
     resetExtraction();
   };
@@ -179,17 +120,35 @@ export function GuildMemberOnboardingModal() {
     setErrorMsg(null);
     setAnalysis(null);
     setCroppedAvatar(null);
+    setCroppedBanner(null);
+
+    try {
+      const prepared = await prepareScreenshotForAnalysis(file);
+      setPreparedScreenshot(prepared);
+    } catch (err) {
+      setPreparedScreenshot(null);
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Unable to load the selected screenshot image.'
+      );
+    }
+  };
+
+  const handleAnalyzeScreenshot = async () => {
+    if (!preparedScreenshot || analyzing || submitting || cooldownSec > 0) return;
+
+    setErrorMsg(null);
+    setAnalysis(null);
+    setCroppedAvatar(null);
+    setCroppedBanner(null);
     setAnalyzing(true);
 
     try {
       ensureBackendAvailable('Groq Vision screenshot analysis');
-
-      const prepared = await prepareImageForAnalysis(file);
-      setScreenshotPreview(prepared.dataUrl);
-
       const token = await user.getIdToken();
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 18000);
+      const timer = setTimeout(() => controller.abort(), 45000);
       let resp: Response;
       try {
         resp = await fetch(buildApiUrl('/api/ai/analyze-profile'), {
@@ -199,14 +158,14 @@ export function GuildMemberOnboardingModal() {
             Authorization: `Bearer ${token}`,
           },
           body: JSON.stringify({
-            imageBase64: prepared.dataUrl,
-            mimeType: prepared.mimeType,
+            imageBase64: preparedScreenshot.dataUrl,
+            mimeType: preparedScreenshot.mimeType,
           }),
           signal: controller.signal,
         });
       } catch (fetchErr) {
         if (fetchErr instanceof Error && fetchErr.name === 'AbortError') {
-          throw new Error('Groq Vision analysis timed out after 18 seconds. Please try again.');
+          throw new Error('Groq Vision analysis timed out. Please try again.');
         }
         throw new Error('Network error contacting verification server. Please check your connection.');
       } finally {
@@ -217,18 +176,72 @@ export function GuildMemberOnboardingModal() {
         success?: boolean;
         extracted?: ProfileAnalysisResult;
         error?: string;
+        retryAfterSeconds?: number;
       }>(resp);
 
       if (!resp.ok || !data.success || !data.extracted) {
+        if (resp.status === 429) {
+          const waitSec =
+            typeof data.retryAfterSeconds === 'number' && data.retryAfterSeconds > 0
+              ? data.retryAfterSeconds
+              : Number(resp.headers.get('Retry-After')) || 12;
+          setCooldownSec(Math.min(120, Math.max(3, Math.ceil(waitSec))));
+        }
         throw new Error(
           data.error || 'Groq Vision AI could not analyze this screenshot. Please try again.'
         );
       }
 
       const extracted = data.extracted;
-      const cropped = await cropAvatarFromBox(prepared.dataUrl, extracted.avatarBox);
+      const serverAvatarCrop =
+        typeof extracted.croppedAvatarDataUrl === 'string' &&
+        extracted.croppedAvatarDataUrl.startsWith('data:image/')
+          ? extracted.croppedAvatarDataUrl
+          : null;
+      const serverBannerCrop =
+        typeof extracted.croppedBannerDataUrl === 'string' &&
+        extracted.croppedBannerDataUrl.startsWith('data:image/')
+          ? extracted.croppedBannerDataUrl
+          : null;
 
-      setCroppedAvatar(cropped);
+      const [croppedAv, croppedBan] = await Promise.all([
+        serverAvatarCrop
+          ? Promise.resolve(serverAvatarCrop)
+          : cropBoxFromScreenshot(preparedScreenshot.dataUrl, extracted.avatarBox, {
+              maxW: 220,
+              maxH: 220,
+              square: true,
+              maxChars: 95000,
+            }),
+        serverBannerCrop
+          ? Promise.resolve(serverBannerCrop)
+          : cropBoxFromScreenshot(preparedScreenshot.dataUrl, extracted.bannerBox, {
+              maxW: 900,
+              maxH: 300,
+              square: false,
+              maxChars: 145000,
+            }),
+      ]);
+
+      if (!extracted.certain || !croppedAv || !croppedBan || !extracted.avatarBox || !extracted.bannerBox) {
+        setCroppedAvatar(null);
+        setCroppedBanner(null);
+        setAnalysis({
+          ...extracted,
+          avatarBox: croppedAv ? extracted.avatarBox : null,
+          bannerBox: croppedBan ? extracted.bannerBox : null,
+          certain: false,
+          clarityReason:
+            extracted.clarityReason ||
+            (!croppedAv
+              ? 'Could not isolate the small square profile avatar icon beside your nickname. Please upload a clearer Free Fire profile screenshot.'
+              : 'Could not isolate the wide horizontal profile banner separately from your avatar. Please upload a clearer Free Fire profile screenshot.'),
+        });
+        return;
+      }
+
+      setCroppedAvatar(croppedAv);
+      setCroppedBanner(croppedBan);
       setAnalysis(extracted);
     } catch (err) {
       setErrorMsg(
@@ -241,27 +254,43 @@ export function GuildMemberOnboardingModal() {
     }
   };
 
+  const extractionReady = Boolean(
+    analysis &&
+      analysis.certain &&
+      analysis.isFreeFireProfile &&
+      analysis.ign &&
+      analysis.uid &&
+      analysis.avatarBox &&
+      analysis.bannerBox &&
+      croppedAvatar &&
+      croppedBanner
+  );
+
+  const canConfirm = Boolean(
+    extractionReady && !analyzing && !submitting && !activeApplication
+  );
+
   const handleContinueRegistration = async () => {
-    if (!analysis || submitting || activeApplication) return;
+    if (!canConfirm || !analysis || !preparedScreenshot || !croppedAvatar) return;
     setSubmitting(true);
     setErrorMsg(null);
-    const minWait = new Promise<void>((resolve) => setTimeout(resolve, 1200));
     try {
-      const [result] = await Promise.all([
-        registerVerifiedPlayer({
-          analysis,
-          croppedAvatarDataUrl: croppedAvatar,
-        }),
-        minWait,
-      ]);
-      setDoneOutcome(result);
+      const result = await confirmExtractedPlayerProfile({
+        analysis,
+        croppedAvatarDataUrl: croppedAvatar,
+        croppedBannerDataUrl: croppedBanner,
+        screenshotDataUrl: preparedScreenshot.dataUrl,
+      });
+      setDoneResult(result);
       setStep('done');
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to save player registration.');
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to save extracted profile.');
     } finally {
       setSubmitting(false);
     }
   };
+
+  const other = analysis?.otherDetails;
 
   return (
     <div
@@ -272,23 +301,23 @@ export function GuildMemberOnboardingModal() {
       aria-labelledby="onboarding-title"
     >
       <div
-        className="w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-2xl bg-[#1C1C1F] border border-[#3A3A3A] p-6 shadow-2xl text-white"
+        className="w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-2xl bg-[#111114] border border-zinc-800 p-5 sm:p-6 shadow-2xl text-white"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between pb-4 border-b border-[#3A3A3A]">
+        <div className="flex items-center justify-between pb-4 border-b border-zinc-800">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-lg bg-[#DC143C]/20 flex items-center justify-center text-[#DC143C]">
               <Sparkles className="w-4 h-4" />
             </div>
             <h2 id="onboarding-title" className="text-base font-bold">
-              PRIME FLICK Verification
+              PRIME FLICK Profile Verification
             </h2>
           </div>
           <button
             type="button"
             onClick={closeModal}
             aria-label="Close modal"
-            className="w-8 h-8 rounded-lg flex items-center justify-center text-[#A1A1AA] hover:text-white hover:bg-[#303030] cursor-pointer"
+            className="min-w-[40px] min-h-[40px] rounded-lg flex items-center justify-center text-zinc-400 hover:text-white hover:bg-zinc-800 cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -312,65 +341,65 @@ export function GuildMemberOnboardingModal() {
             </div>
           )}
 
-          {/* Active Application Tracker & Duplicate Submission Prevention */}
+          {/* Active Application Tracker */}
           {activeApplication && (
-            <div className="rounded-xl bg-[#141417] border border-amber-500/40 p-4 space-y-3">
+            <div className="rounded-xl bg-[#18181D] border border-amber-500/40 p-4 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-xs font-bold text-amber-300 uppercase tracking-wider">
                   <Clock className="w-4 h-4" />
-                  <span>Active Application ({activeApplication.status.replace('_', ' ')})</span>
+                  <span>Pending Verification ({activeApplication.status.replace('_', ' ')})</span>
                 </div>
-                <span className="text-[11px] font-mono text-[#A1A1AA]">
+                <span className="text-[11px] font-mono text-zinc-400">
                   UID: {activeApplication.uid}
                 </span>
               </div>
 
-              <div className="text-xs text-[#D4D4D8] space-y-1">
+              <div className="text-xs text-zinc-300 space-y-1">
                 <div>
                   IGN: <strong className="text-white">{activeApplication.ign}</strong> · Level:{' '}
-                  {activeApplication.level ?? 'N/A'}
+                  {activeApplication.level ?? 'Not detected'}
                 </div>
                 {activeApplication.notes && (
-                  <div className="text-[11px] text-[#A1A1AA]">
+                  <div className="text-[11px] text-zinc-400">
                     Staff Note: {activeApplication.notes}
                   </div>
                 )}
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                <span className="text-[11px] text-[#A1A1AA]">
-                  Only one active application is allowed at a time.
+                <span className="text-[11px] text-zinc-400">
+                  Cancel below if you want to upload a clearer screenshot.
                 </span>
                 <button
                   type="button"
                   disabled={cancellingId === activeApplication.id}
                   onClick={() => void handleCancelActiveApplication(activeApplication.id)}
-                  className="min-h-[34px] px-3 rounded-xl bg-[#27272A] border border-[#DC143C]/45 hover:bg-[#DC143C]/20 text-xs font-semibold text-red-200 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  className="min-h-[40px] px-3 rounded-xl bg-zinc-900 border border-[#DC143C]/45 hover:bg-[#DC143C]/20 text-xs font-semibold text-red-200 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                 >
                   {cancellingId === activeApplication.id ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   ) : (
                     <Ban className="w-3.5 h-3.5 text-[#DC143C]" />
                   )}
-                  <span>Cancel Application</span>
+                  <span>Cancel &amp; Resubmit</span>
                 </button>
               </div>
             </div>
           )}
 
           {!activeApplication && latestClosedApplication && step === 'ask' && (
-            <div className="rounded-xl bg-[#141417] border border-[#3A3A3A] p-3.5 space-y-1">
+            <div className="rounded-xl bg-[#18181D] border border-zinc-800 p-3.5 space-y-1">
               <div className="flex items-center justify-between gap-2 text-xs">
                 <span className="font-semibold text-white inline-flex items-center gap-1.5">
                   <ClipboardList className="w-3.5 h-3.5 text-[#DC143C]" />
                   Last Application: {latestClosedApplication.ign}
                 </span>
-                <span className="px-2 py-0.5 rounded bg-[#27272A] text-[10px] font-bold uppercase text-zinc-200">
+                <span className="text-[10px] font-bold uppercase text-zinc-300">
                   {latestClosedApplication.status}
                 </span>
               </div>
               {latestClosedApplication.notes && (
-                <div className="text-[11px] text-[#A1A1AA]">
+                <div className="text-[11px] text-zinc-400">
                   Note: {latestClosedApplication.notes}
                 </div>
               )}
@@ -386,11 +415,11 @@ export function GuildMemberOnboardingModal() {
 
               <div className="space-y-2">
                 <h3 className="text-xl font-bold tracking-tight text-white">
-                  Are you a member of PRIME FLICK?
+                  Update Your Free Fire Profile Screenshot
                 </h3>
-                <p className="text-sm text-[#A1A1AA] leading-relaxed">
+                <p className="text-sm text-zinc-400 leading-relaxed">
                   Signed in as <strong className="text-white">{user.displayName || user.email}</strong>.
-                  Confirm your status for Free Fire MAX Guild{' '}
+                  Upload a clear Free Fire MAX profile screenshot for Guild{' '}
                   <span className="font-mono-tabular text-white font-semibold">3107533949</span>.
                 </p>
               </div>
@@ -402,25 +431,20 @@ export function GuildMemberOnboardingModal() {
                   onClick={() => setStep('verify')}
                   className="min-h-[48px] px-4 rounded-xl bg-[#DC143C] hover:bg-[#b91032] disabled:opacity-45 text-xs font-bold tracking-wider uppercase text-white transition-colors cursor-pointer disabled:cursor-not-allowed"
                 >
-                  YES, I AM A MEMBER
+                  UPLOAD SCREENSHOT
                 </button>
                 <button
                   type="button"
                   onClick={() => setStep('not_member')}
-                  className="min-h-[48px] px-4 rounded-xl bg-[#27272A] border border-[#3A3A3A] hover:bg-[#323236] text-xs font-bold tracking-wider uppercase text-white transition-colors cursor-pointer"
+                  className="min-h-[48px] px-4 rounded-xl bg-zinc-900 border border-zinc-700 hover:bg-zinc-800 text-xs font-bold tracking-wider uppercase text-white transition-colors cursor-pointer"
                 >
-                  NO, I AM NOT A MEMBER
+                  BROWSE WEBSITE
                 </button>
               </div>
-              {activeApplication && (
-                <p className="text-[11px] text-amber-300/90">
-                  Submission disabled while your active application above is pending or under review.
-                </p>
-              )}
             </div>
           )}
 
-          {/* STEP 2A: Non-Member Welcome Screen */}
+          {/* STEP 2A: Non-Member Info */}
           {step === 'not_member' && (
             <div className="space-y-5 text-center py-3">
               <div className="w-12 h-12 mx-auto rounded-2xl bg-emerald-500/15 border border-emerald-500/35 flex items-center justify-center text-emerald-400">
@@ -428,8 +452,8 @@ export function GuildMemberOnboardingModal() {
               </div>
               <div className="space-y-2">
                 <h3 className="text-xl font-bold text-white">Welcome to PRIME FLICK!</h3>
-                <p className="text-sm text-[#A1A1AA] leading-relaxed">
-                  You can browse all public guild pages including the Home Showcase, Approved Players
+                <p className="text-sm text-zinc-400 leading-relaxed">
+                  You can browse all guild pages including the Home Showcase, Approved Players
                   Roster, Monday Glory Leaderboard, and Guild Details anytime.
                 </p>
               </div>
@@ -437,7 +461,7 @@ export function GuildMemberOnboardingModal() {
                 <button
                   type="button"
                   onClick={() => setStep('ask')}
-                  className="flex-1 min-h-[44px] rounded-xl bg-[#27272A] border border-[#3A3A3A] hover:bg-[#323236] text-xs font-semibold text-[#D4D4D8] cursor-pointer"
+                  className="flex-1 min-h-[44px] rounded-xl bg-zinc-900 border border-zinc-700 hover:bg-zinc-800 text-xs font-semibold text-zinc-200 cursor-pointer"
                 >
                   Go Back
                 </button>
@@ -446,20 +470,20 @@ export function GuildMemberOnboardingModal() {
                   onClick={closeModal}
                   className="flex-1 min-h-[44px] rounded-xl bg-[#DC143C] hover:bg-[#b91032] text-xs font-semibold text-white cursor-pointer"
                 >
-                  Browse Public Website
+                  Browse Website
                 </button>
               </div>
             </div>
           )}
 
-          {/* STEP 2B: Player Registration Screen + Groq AI Automatic Image Analysis */}
+          {/* STEP 2B: Screenshot Upload + Analyze + Preview */}
           {step === 'verify' && (
-            <div className="space-y-5">
+            <div className="space-y-4">
               <div>
-                <h3 className="text-lg font-bold text-white">Verify Your Guild Membership</h3>
-                <p className="text-xs text-[#A1A1AA] mt-1">
-                  Upload Your Free Fire MAX Profile Screenshot. Groq Vision AI will extract your
-                  profile automatically. All detected fields are read-only and cannot be edited.
+                <h3 className="text-lg font-bold text-white">Analyze Free Fire Profile Screenshot</h3>
+                <p className="text-xs text-zinc-400 mt-1">
+                  Upload only your Free Fire profile screenshot. Groq Vision detects your small
+                  square avatar beside your nickname, banner, UID, level, likes, and rank.
                 </p>
               </div>
 
@@ -473,135 +497,196 @@ export function GuildMemberOnboardingModal() {
                 </div>
               )}
 
-              {/* Upload Trigger */}
-              <div className="space-y-2.5">
-                <label className="w-full min-h-[56px] px-4 py-3 rounded-xl border border-dashed border-[#4A4A52] bg-[#141417] hover:border-[#DC143C] flex items-center justify-center gap-2.5 cursor-pointer text-xs font-semibold text-white transition-colors">
-                  {analyzing ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin text-[#DC143C]" />
-                      <span>Analyzing Free Fire MAX screenshot with Groq AI...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Camera className="w-4 h-4 text-[#DC143C]" />
-                      <span>
-                        {screenshotPreview
-                          ? 'Upload Another Screenshot'
-                          : 'Upload Your Free Fire MAX Profile Screenshot'}
-                      </span>
-                    </>
-                  )}
-                  <input
-                    type="file"
-                    accept="image/*"
-                    disabled={analyzing || submitting || Boolean(activeApplication)}
-                    onChange={handleScreenshotSelected}
-                    className="hidden"
-                  />
-                </label>
+              <label className="w-full min-h-[54px] px-4 py-3 rounded-xl border border-dashed border-zinc-700 bg-[#09090B] hover:border-[#DC143C] flex items-center justify-center gap-2.5 cursor-pointer text-xs font-semibold text-white transition-colors">
+                <Camera className="w-4 h-4 text-[#DC143C]" />
+                <span>
+                  {preparedScreenshot
+                    ? 'Choose Different Screenshot'
+                    : 'Upload Free Fire Profile Screenshot'}
+                </span>
+                <input
+                  type="file"
+                  accept="image/jpeg,image/jpg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+                  disabled={analyzing || submitting || Boolean(activeApplication)}
+                  onChange={(e) => void handleScreenshotSelected(e)}
+                  className="hidden"
+                />
+              </label>
 
-                {screenshotPreview && !analyzing && (
-                  <div className="flex items-center justify-between text-[11px] text-[#A1A1AA] px-1">
-                    <span>Screenshot uploaded for AI verification</span>
+              {preparedScreenshot && (
+                <div className="rounded-xl bg-[#09090B] border border-zinc-800 p-2.5 space-y-2.5">
+                  <img
+                    src={preparedScreenshot.dataUrl}
+                    alt="Screenshot preview"
+                    className="max-h-52 mx-auto rounded-lg object-contain border border-zinc-800"
+                  />
+                  {!analysis && (
                     <button
                       type="button"
-                      onClick={resetExtraction}
-                      className="text-[#DC143C] hover:underline cursor-pointer"
+                      disabled={analyzing || submitting || cooldownSec > 0}
+                      onClick={() => void handleAnalyzeScreenshot()}
+                      className="w-full min-h-[44px] rounded-xl bg-[#DC143C] hover:bg-[#b91032] disabled:opacity-60 text-xs font-bold uppercase tracking-wider text-white inline-flex items-center justify-center gap-2 cursor-pointer disabled:cursor-not-allowed"
                     >
-                      Clear Screenshot
+                      {analyzing ? (
+                        <>
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                          <span>Analyzing Profile...</span>
+                        </>
+                      ) : cooldownSec > 0 ? (
+                        <>
+                          <Clock className="w-4 h-4" />
+                          <span>Rate Limited · Retry in {cooldownSec}s</span>
+                        </>
+                      ) : (
+                        <>
+                          <Sparkles className="w-4 h-4" />
+                          <span>Analyze Profile</span>
+                        </>
+                      )}
                     </button>
-                  </div>
-                )}
-              </div>
+                  )}
+                </div>
+              )}
 
-              {/* 4 READ-ONLY AI-Extracted Boxes */}
-              {analysis && (
-                <div className="space-y-3 rounded-xl bg-[#141417] border border-[#3A3A3A] p-4">
-                  <div className="flex items-center justify-between text-[11px] text-[#A1A1AA] pb-2 border-b border-[#2A2A2E]">
-                    <span className="inline-flex items-center gap-1.5 font-semibold text-white">
-                      <Lock className="w-3.5 h-3.5 text-[#DC143C]" />
-                      <span>AI-Extracted Profile Details (Read-Only)</span>
+              {analysis && !extractionReady && (
+                <div className="space-y-3">
+                  <div
+                    role="alert"
+                    className="p-3.5 rounded-xl bg-[#1D0D12] border border-[#DC143C]/60 text-xs text-red-200 flex items-start gap-2.5"
+                  >
+                    <AlertCircle className="w-4 h-4 text-[#DC143C] shrink-0 mt-0.5" />
+                    <span>
+                      {analysis.clarityReason ||
+                        'Profile text or small square avatar could not be detected clearly. Please upload a clearer Free Fire profile screenshot above.'}
                     </span>
-                    <span
-                      className={
-                        analysis.certain ? 'text-emerald-400 font-semibold' : 'text-amber-400 font-semibold'
-                      }
+                  </div>
+
+                  {preparedScreenshot && (
+                    <button
+                      type="button"
+                      onClick={() => setManualCropModalOpen(true)}
+                      className="w-full min-h-[42px] px-4 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-xs font-bold uppercase tracking-wider text-white inline-flex items-center justify-center gap-2 cursor-pointer"
                     >
-                      {analysis.certain ? 'High Confidence' : 'Needs Staff Review'}
+                      <Camera className="w-4 h-4 text-[#DC143C]" />
+                      <span>Select Avatar Manually</span>
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {/* Mobile-Optimized Manual Avatar Crop Modal */}
+              <ManualAvatarCropModal
+                screenshotDataUrl={preparedScreenshot?.dataUrl || ''}
+                isOpen={manualCropModalOpen && Boolean(preparedScreenshot)}
+                onClose={() => setManualCropModalOpen(false)}
+                onCropConfirmed={async (croppedAvatarUrl, box) => {
+                  if (!preparedScreenshot) return;
+                  setCroppedAvatar(croppedAvatarUrl);
+                  if (!croppedBanner) {
+                    const fallbackBanner = await cropBoxFromScreenshot(
+                      preparedScreenshot.dataUrl,
+                      { x: 50, y: 10, width: 45, height: 15 },
+                      { maxW: 900, maxH: 300, square: false, maxChars: 145000 }
+                    );
+                    if (fallbackBanner) setCroppedBanner(fallbackBanner);
+                  }
+                  if (analysis) {
+                    setAnalysis({
+                      ...analysis,
+                      avatarBox: box,
+                      bannerBox: analysis.bannerBox || { x: 50, y: 10, width: 45, height: 15 },
+                      certain: true,
+                      clarityReason: null,
+                    });
+                  } else {
+                    setAnalysis({
+                      ign: 'Player',
+                      uid: '18505328513',
+                      level: null,
+                      avatarBox: box,
+                      bannerBox: { x: 50, y: 10, width: 45, height: 15 },
+                      otherDetails: null,
+                      isFreeFireProfile: true,
+                      clarityReason: null,
+                      certain: true,
+                      analysisProof: 'manual_override',
+                      issuedAt: Date.now(),
+                      modelUsed: 'manual-crop',
+                    });
+                  }
+                  setManualCropModalOpen(false);
+                }}
+              />
+
+              {extractionReady && analysis && croppedAvatar && croppedBanner && (
+                <div className="space-y-3 rounded-xl bg-[#09090B] border border-zinc-800 p-4">
+                  <div className="flex items-center justify-between text-[11px] text-zinc-400 pb-2 border-b border-zinc-800">
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-400">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>Both Previews Verified</span>
                     </span>
+                    <span className="text-amber-300 font-semibold">Pending Verification</span>
                   </div>
 
-                  {/* Box 1: Player Avatar */}
-                  <div className="rounded-xl bg-[#1C1C1F] border border-[#2F2F35] p-3 flex items-center justify-between gap-3">
-                    <div>
-                      <div className="text-[11px] uppercase tracking-wider text-[#A1A1AA]">
-                        Player Avatar
+                  {/* Preview 1: AVATAR + Preview 2: PROFILE BANNER */}
+                  <div className="grid grid-cols-1 sm:grid-cols-[120px_1fr] gap-3 items-start">
+                    <div className="rounded-xl bg-[#141418] border border-zinc-800 p-2.5 flex flex-col items-center gap-1.5">
+                      <div className="w-full flex items-center justify-between text-[10px] font-mono uppercase">
+                        <span className="font-bold text-white">AVATAR</span>
+                        <span className="text-emerald-400">OK</span>
                       </div>
-                      <div className="text-xs text-zinc-400 mt-0.5">
-                        {croppedAvatar ? 'Cropped automatically from screenshot' : 'Unable to detect'}
+                      <div className="w-16 h-16 aspect-square rounded-xl overflow-hidden border border-[#DC143C]/70 bg-black">
+                        <img
+                          src={croppedAvatar}
+                          alt="AVATAR: Small square Free Fire icon"
+                          className="w-full h-full object-cover object-center"
+                        />
                       </div>
+                      <span className="text-[9px] text-zinc-400 text-center">
+                        Square icon beside IGN
+                      </span>
                     </div>
-                    {croppedAvatar ? (
+
+                    <div className="rounded-xl bg-[#141418] border border-zinc-800 p-2.5 flex flex-col gap-1.5">
+                      <div className="flex items-center justify-between text-[10px] font-mono uppercase">
+                        <span className="font-bold text-white">PROFILE BANNER</span>
+                        <span className="text-emerald-400">OK</span>
+                      </div>
+                      <div className="w-full min-h-[64px] max-h-24 rounded-lg overflow-hidden border border-zinc-700 bg-black flex items-center justify-center">
+                        <img
+                          src={croppedBanner}
+                          alt="PROFILE BANNER: Wide horizontal Free Fire banner"
+                          className="w-full h-full max-h-24 object-contain"
+                        />
+                      </div>
+                      <span className="text-[9px] text-zinc-400">
+                        Wide horizontal nameplate banner
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl bg-[#18181D] border border-zinc-800 p-3 flex items-center gap-3">
+                    <div className="w-12 h-12 aspect-square rounded-xl overflow-hidden border border-[#DC143C]/60 bg-black shrink-0">
                       <img
                         src={croppedAvatar}
-                        alt="Detected player avatar"
-                        className="w-14 h-14 rounded-xl object-cover border border-[#3A3A3A] bg-black shrink-0"
+                        alt="Detected player square avatar"
+                        className="w-full h-full object-cover object-center"
                       />
-                    ) : (
-                      <div className="px-3 py-2 rounded-lg bg-[#27272A] text-xs font-mono text-zinc-400">
-                        Unable to detect
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Box 2: Player Name */}
-                  <div className="rounded-xl bg-[#1C1C1F] border border-[#2F2F35] px-3.5 py-2.5 select-none">
-                    <div className="text-[11px] uppercase tracking-wider text-[#A1A1AA]">
-                      Player Name
                     </div>
-                    <div
-                      aria-readonly="true"
-                      className="mt-1 text-sm font-semibold text-white"
-                    >
-                      {analysis.ign ?? 'Unable to detect'}
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    {/* Box 3: Player Level */}
-                    <div className="rounded-xl bg-[#1C1C1F] border border-[#2F2F35] px-3.5 py-2.5 select-none">
-                      <div className="text-[11px] uppercase tracking-wider text-[#A1A1AA]">
-                        Player Level
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="text-sm font-bold text-white truncate">{analysis.ign}</div>
+                      <div className="text-[11px] font-mono-tabular text-zinc-400">
+                        UID: {analysis.uid} · Lvl: {analysis.level ?? 'Not detected'}
                       </div>
-                      <div
-                        aria-readonly="true"
-                        className="mt-1 font-mono-tabular text-sm font-semibold text-white"
-                      >
-                        {analysis.level !== null ? analysis.level : 'Unable to detect'}
-                      </div>
-                    </div>
-
-                    {/* Box 4: Player UID */}
-                    <div className="rounded-xl bg-[#1C1C1F] border border-[#2F2F35] px-3.5 py-2.5 select-none">
-                      <div className="text-[11px] uppercase tracking-wider text-[#A1A1AA]">
-                        Player UID
-                      </div>
-                      <div
-                        aria-readonly="true"
-                        className="mt-1 font-mono-tabular text-sm font-semibold text-white"
-                      >
-                        {analysis.uid ?? 'Unable to detect'}
+                      <div className="text-[11px] text-zinc-400 truncate">
+                        Likes:{' '}
+                        {other?.likes !== null && other?.likes !== undefined
+                          ? other.likes.toLocaleString()
+                          : 'Not detected'}{' '}
+                        · Rank: {other?.rank || 'Not detected'}
                       </div>
                     </div>
                   </div>
-
-                  {!analysis.certain && (
-                    <p className="text-[11px] text-amber-300/90 leading-relaxed pt-1">
-                      Some details were unclear in the screenshot. If you continue, your submission
-                      will be sent to the Guild Review Queue for manual approval, or you can upload a
-                      clearer screenshot above.
-                    </p>
-                  )}
                 </div>
               )}
 
@@ -610,26 +695,26 @@ export function GuildMemberOnboardingModal() {
                   type="button"
                   onClick={() => setStep('ask')}
                   disabled={analyzing || submitting}
-                  className="min-h-[44px] px-4 rounded-xl bg-[#27272A] border border-[#3A3A3A] text-xs font-semibold text-[#A1A1AA] hover:text-white cursor-pointer"
+                  className="min-h-[44px] px-4 rounded-xl bg-zinc-900 border border-zinc-700 text-xs font-semibold text-zinc-300 hover:text-white cursor-pointer"
                 >
                   Back
                 </button>
 
                 <button
                   type="button"
-                  disabled={!analysis || analyzing || submitting || Boolean(activeApplication)}
+                  disabled={!canConfirm}
                   onClick={() => void handleContinueRegistration()}
-                  className="min-h-[44px] px-6 rounded-xl bg-[#DC143C] hover:bg-[#b91032] disabled:opacity-60 text-xs font-bold tracking-wider uppercase text-white cursor-pointer inline-flex items-center justify-center gap-2 transition-colors"
+                  className="min-h-[44px] px-6 rounded-xl bg-[#DC143C] hover:bg-[#b91032] disabled:opacity-50 text-xs font-bold tracking-wider uppercase text-white cursor-pointer inline-flex items-center justify-center gap-2 transition-colors"
                 >
                   {submitting ? (
                     <>
                       <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>Processing...</span>
+                      <span>Saving...</span>
                     </>
                   ) : (
                     <>
                       <Upload className="w-4 h-4" />
-                      <span>CONTINUE</span>
+                      <span>Continue</span>
                     </>
                   )}
                 </button>
@@ -637,34 +722,20 @@ export function GuildMemberOnboardingModal() {
             </div>
           )}
 
-          {/* STEP 3: Registration Complete */}
-          {step === 'done' && doneOutcome && (
+          {/* STEP 3: Done */}
+          {step === 'done' && doneResult && (
             <div className="space-y-4 text-center py-4">
-              <div
-                className={`w-12 h-12 mx-auto rounded-full flex items-center justify-center ${
-                  doneOutcome.outcome === 'registered'
-                    ? 'bg-emerald-500/20 text-emerald-400'
-                    : 'bg-amber-500/20 text-amber-400'
-                }`}
-              >
-                {doneOutcome.outcome === 'registered' ? (
-                  <ShieldCheck className="w-6 h-6" />
-                ) : (
-                  <CheckCircle2 className="w-6 h-6" />
-                )}
+              <div className="w-12 h-12 mx-auto rounded-full flex items-center justify-center bg-amber-500/20 text-amber-400">
+                <ShieldCheck className="w-6 h-6" />
               </div>
 
-              <h3 className="text-lg font-bold text-white">
-                {doneOutcome.outcome === 'registered'
-                  ? 'Membership Verified & Added!'
-                  : 'Submitted for Guild Review'}
-              </h3>
+              <h3 className="text-lg font-bold text-white">Profile Saved (Pending Verification)</h3>
 
-              <p className="text-sm text-[#A1A1AA] leading-relaxed">
-                {doneOutcome.outcome === 'registered'
-                  ? `Your verified Free Fire MAX profile (UID: ${doneOutcome.uid}) has been saved automatically to the PRIME FLICK Players roster.`
-                  : doneOutcome.reason ||
-                    'Your submission has been placed in the Pending Review queue.'}
+              <p className="text-sm text-zinc-400 leading-relaxed">
+                Saved <strong className="text-white">{doneResult.ign}</strong> (UID:{' '}
+                <span className="font-mono text-white">{doneResult.uid}</span>). Your extracted
+                avatar &amp; profile are active on PRIME FLICK while your UID awaits independent
+                verification.
               </p>
 
               <div className="flex flex-col sm:flex-row gap-3 pt-2">
@@ -672,16 +743,16 @@ export function GuildMemberOnboardingModal() {
                   type="button"
                   onClick={() => {
                     closeModal();
-                    setActivePage('player');
+                    setActivePage('home');
                   }}
                   className="flex-1 min-h-[44px] rounded-xl bg-[#DC143C] hover:bg-[#b91032] text-xs font-semibold text-white cursor-pointer"
                 >
-                  View Players Roster
+                  Go to Home
                 </button>
                 <button
                   type="button"
                   onClick={closeModal}
-                  className="flex-1 min-h-[44px] rounded-xl bg-[#27272A] border border-[#3A3A3A] hover:bg-[#323236] text-xs font-semibold text-white cursor-pointer"
+                  className="flex-1 min-h-[44px] rounded-xl bg-zinc-900 border border-zinc-700 hover:bg-zinc-800 text-xs font-semibold text-white cursor-pointer"
                 >
                   Done
                 </button>

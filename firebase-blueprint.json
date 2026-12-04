@@ -123,6 +123,14 @@
           "type": "string",
           "maxLength": 500000
         },
+        "bannerUrl": {
+          "type": "string",
+          "maxLength": 500000
+        },
+        "screenshotUrl": {
+          "type": "string",
+          "maxLength": 500000
+        },
         "characterName": {
           "type": "string",
           "maxLength": 64
@@ -163,6 +171,12 @@
         "level": { "type": "number" },
         "totalGlory": { "type": "number" },
         "avatarUrl": { "type": "string", "maxLength": 500000 },
+        "bannerUrl": { "type": "string", "maxLength": 500000 },
+        "screenshotUrl": { "type": "string", "maxLength": 500000 },
+        "verificationMethod": {
+          "type": "string",
+          "enum": ["manual_screenshot", "ai_screenshot"]
+        },
         "reason": { "type": "string", "maxLength": 200 },
         "notes": { "type": "string", "maxLength": 500 },
         "targetRole": { "type": "string", "enum": ["Leader", "Acting Leader", "Officer", "Elder", "Member"] },
@@ -197,6 +211,33 @@
         },
         "customRoleId": { "type": "string", "maxLength": 64 },
         "disabled": { "type": "boolean" },
+        "freeFireProfile": {
+          "type": "object",
+          "description": "Extracted Free Fire profile details submitted during onboarding (starts as pending_verification).",
+          "properties": {
+            "uid": { "type": "string", "minLength": 5, "maxLength": 32 },
+            "ign": { "type": "string", "minLength": 1, "maxLength": 64 },
+            "level": { "type": "number" },
+            "avatarUrl": { "type": "string", "maxLength": 500000 },
+            "bannerUrl": { "type": "string", "maxLength": 500000 },
+            "screenshotUrl": { "type": "string", "maxLength": 500000 },
+            "otherDetails": {
+              "type": "object",
+              "properties": {
+                "guildName": { "type": "string", "maxLength": 64 },
+                "likes": { "type": "number" },
+                "rank": { "type": "string", "maxLength": 64 },
+                "signature": { "type": "string", "maxLength": 160 },
+                "extraInfo": { "type": "string", "maxLength": 180 }
+              }
+            },
+            "verificationStatus": { "type": "string", "enum": ["pending_verification", "verified"] },
+            "onboardingCompleted": { "type": "boolean" },
+            "modelUsed": { "type": "string", "maxLength": 128 },
+            "extractedAt": { "type": "string", "maxLength": 64 }
+          },
+          "required": ["uid", "ign", "verificationStatus", "onboardingCompleted", "extractedAt"]
+        },
         "createdAt": { "type": "string", "format": "date-time" },
         "lastLoginAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" },

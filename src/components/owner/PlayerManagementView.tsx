@@ -1,11 +1,46 @@
 import React, { useMemo, useState } from 'react';
-import { Edit3, Plus, Search, Trash2, Users } from 'lucide-react';
+import { Edit3, ImagePlus, Loader2, Plus, Search, Trash2, Users } from 'lucide-react';
 import { useGuild } from '../../context/GuildContext';
-import { deleteGuildMemberOwner, upsertGuildMemberOwner } from '../../lib/guildService';
+import {
+  deleteGuildMemberOwner,
+  uploadImageAsset,
+  upsertGuildMemberOwner,
+} from '../../lib/guildService';
 import type { GuildMember, GuildRole } from '../../types/guild';
 import { ChangeReviewConfirmModal, type DiffFieldItem } from './ChangeReviewConfirmModal';
 
 const ROLES: GuildRole[] = ['Leader', 'Acting Leader', 'Officer', 'Elder', 'Member'];
+
+async function compressPlayerImage(file: File, maxSide: number): Promise<string> {
+  const rawUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Could not read selected image.'));
+    reader.readAsDataURL(file);
+  });
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('Unsupported image format.'));
+    el.src = rawUrl;
+  });
+  const w0 = img.naturalWidth || img.width || 1;
+  const h0 = img.naturalHeight || img.height || 1;
+  const scale = Math.min(1, maxSide / Math.max(w0, h0));
+  const w = Math.max(1, Math.round(w0 * scale));
+  const h = Math.max(1, Math.round(h0 * scale));
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return rawUrl;
+  ctx.drawImage(img, 0, 0, w, h);
+  for (const q of [0.84, 0.72, 0.55]) {
+    const out = canvas.toDataURL('image/jpeg', q);
+    if (out.length <= 320000) return out;
+  }
+  return canvas.toDataURL('image/jpeg', 0.42);
+}
 
 interface PlayerManagementViewProps {
   onFeedback: (fb: { type: 'ok' | 'err'; text: string } | null) => void;
@@ -25,6 +60,9 @@ export function PlayerManagementView({ onFeedback }: PlayerManagementViewProps) 
   const [gloryInput, setGloryInput] = useState('');
   const [roleInput, setRoleInput] = useState<GuildRole>('Member');
   const [statusInput, setStatusInput] = useState<'active' | 'departed'>('active');
+  const [avatarUrlInput, setAvatarUrlInput] = useState('');
+  const [bannerUrlInput, setBannerUrlInput] = useState('');
+  const [uploadingField, setUploadingField] = useState<'avatar' | 'banner' | null>(null);
 
   const [confirmSaveOpen, setConfirmSaveOpen] = useState(false);
   const [confirmDeleteMember, setConfirmDeleteMember] = useState<GuildMember | null>(null);
@@ -49,6 +87,8 @@ export function PlayerManagementView({ onFeedback }: PlayerManagementViewProps) 
     setGloryInput('0');
     setRoleInput('Member');
     setStatusInput('active');
+    setAvatarUrlInput('');
+    setBannerUrlInput('');
     setFormOpen(true);
     onFeedback(null);
   };
@@ -61,6 +101,8 @@ export function PlayerManagementView({ onFeedback }: PlayerManagementViewProps) 
     setGloryInput(m.totalGlory !== null ? String(m.totalGlory) : '0');
     setRoleInput(m.role);
     setStatusInput(m.status);
+    setAvatarUrlInput(m.avatarUrl || '');
+    setBannerUrlInput(m.bannerUrl || '');
     setFormOpen(true);
     onFeedback(null);
   };
@@ -110,8 +152,32 @@ export function PlayerManagementView({ onFeedback }: PlayerManagementViewProps) 
     if (statusInput !== editingOriginal.status) {
       diffs.push({ label: 'Status', before: editingOriginal.status, after: statusInput });
     }
+    if ((avatarUrlInput.trim() || '') !== (editingOriginal.avatarUrl || '')) {
+      diffs.push({
+        label: 'Player Avatar',
+        before: editingOriginal.avatarUrl ? 'Set' : 'Unset',
+        after: avatarUrlInput.trim() ? 'Updated' : 'Cleared',
+      });
+    }
+    if ((bannerUrlInput.trim() || '') !== (editingOriginal.bannerUrl || '')) {
+      diffs.push({
+        label: 'Profile Banner',
+        before: editingOriginal.bannerUrl ? 'Set' : 'Unset',
+        after: bannerUrlInput.trim() ? 'Updated' : 'Cleared',
+      });
+    }
     return diffs;
-  }, [editingOriginal, uidInput, ignInput, levelInput, gloryInput, roleInput, statusInput]);
+  }, [
+    editingOriginal,
+    uidInput,
+    ignInput,
+    levelInput,
+    gloryInput,
+    roleInput,
+    statusInput,
+    avatarUrlInput,
+    bannerUrlInput,
+  ]);
 
   const handleFormSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -134,6 +200,29 @@ export function PlayerManagementView({ onFeedback }: PlayerManagementViewProps) 
     setConfirmSaveOpen(true);
   };
 
+  const handleUploadMedia = async (kind: 'avatar' | 'banner', file: File) => {
+    setUploadingField(kind);
+    onFeedback(null);
+    try {
+      const dataUrl = await compressPlayerImage(file, kind === 'avatar' ? 420 : 1200);
+      const uploaded = await uploadImageAsset(
+        dataUrl,
+        kind === 'avatar' ? 'avatars' : 'banners',
+        uidInput.trim() || 'member'
+      );
+      if (!uploaded) throw new Error('Could not process selected image.');
+      if (kind === 'avatar') setAvatarUrlInput(uploaded);
+      else setBannerUrlInput(uploaded);
+    } catch (err) {
+      onFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to upload image.',
+      });
+    } finally {
+      setUploadingField(null);
+    }
+  };
+
   const handleConfirmSave = async () => {
     setBusy(true);
     onFeedback(null);
@@ -145,6 +234,8 @@ export function PlayerManagementView({ onFeedback }: PlayerManagementViewProps) 
         totalGlory: gloryInput.trim() ? Number(gloryInput.trim()) : 0,
         role: roleInput,
         status: statusInput,
+        avatarUrl: avatarUrlInput.trim() || null,
+        bannerUrl: bannerUrlInput.trim() || null,
       });
       setConfirmSaveOpen(false);
       setFormOpen(false);
@@ -293,6 +384,72 @@ export function PlayerManagementView({ onFeedback }: PlayerManagementViewProps) 
                 <option value="departed">Departed</option>
               </select>
             </label>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="text-xs text-[#A1A1AA] space-y-1">
+              <span>Player Avatar URL / Upload</span>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={avatarUrlInput}
+                  onChange={(e) => setAvatarUrlInput(e.target.value)}
+                  placeholder="https://... or upload avatar"
+                  className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-[#212121] border border-[#3A3A3A] text-xs text-white"
+                />
+                <label className="min-h-[34px] px-2.5 rounded-xl bg-[#212121] border border-[#3A3A3A] hover:border-[#DC143C] text-xs font-semibold text-white inline-flex items-center gap-1 cursor-pointer shrink-0">
+                  {uploadingField === 'avatar' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#DC143C]" />
+                  ) : (
+                    <ImagePlus className="w-3.5 h-3.5 text-[#DC143C]" />
+                  )}
+                  <span>Upload</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    disabled={Boolean(uploadingField)}
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = '';
+                      if (f) void handleUploadMedia('avatar', f);
+                    }}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+            </div>
+
+            <div className="text-xs text-[#A1A1AA] space-y-1">
+              <span>Profile Banner URL / Upload</span>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={bannerUrlInput}
+                  onChange={(e) => setBannerUrlInput(e.target.value)}
+                  placeholder="https://... or upload banner"
+                  className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-[#212121] border border-[#3A3A3A] text-xs text-white"
+                />
+                <label className="min-h-[34px] px-2.5 rounded-xl bg-[#212121] border border-[#3A3A3A] hover:border-[#DC143C] text-xs font-semibold text-white inline-flex items-center gap-1 cursor-pointer shrink-0">
+                  {uploadingField === 'banner' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#DC143C]" />
+                  ) : (
+                    <ImagePlus className="w-3.5 h-3.5 text-[#DC143C]" />
+                  )}
+                  <span>Upload</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    disabled={Boolean(uploadingField)}
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = '';
+                      if (f) void handleUploadMedia('banner', f);
+                    }}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+            </div>
           </div>
 
           <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-[#3A3A3A]">

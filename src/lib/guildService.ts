@@ -45,6 +45,7 @@ import type {
   ApplicationHistoryEntry,
   ApplicationStatus,
   AppUserProfile,
+  FreeFireProfileOtherDetails,
   GuildMember,
   GuildMemberRequest,
   GuildRole,
@@ -60,6 +61,7 @@ import type {
   SiteDraftRecord,
   SiteVersionSnapshot,
   StaffRole,
+  UserFreeFireProfile,
 } from '../types/guild';
 
 export { PRIME_FLICK_GUILD_ID, PRIME_FLICK_WHATSAPP_URL };
@@ -80,6 +82,7 @@ export const DEFAULT_GUILD_SETTINGS: GuildSettings = {
 };
 
 const UID_REGEX = /^[0-9A-Za-z_-]{5,32}$/;
+const FREE_FIRE_UID_REGEX = /^[0-9]{5,15}$/;
 
 export function sanitizeUid(raw: string): string {
   return raw.trim().slice(0, 32);
@@ -87,6 +90,10 @@ export function sanitizeUid(raw: string): string {
 
 export function isValidPlayerUid(uid: string): boolean {
   return UID_REGEX.test(uid);
+}
+
+export function isValidFreeFirePlayerId(uid: string): boolean {
+  return FREE_FIRE_UID_REGEX.test(uid.trim());
 }
 
 export function sanitizeSafeUrl(raw: string | null | undefined): string | null {
@@ -367,6 +374,8 @@ export function subscribeGuildMembers(
           totalGlory: typeof d.totalGlory === 'number' ? d.totalGlory : null,
           role: normalizeRole(typeof d.role === 'string' ? d.role : 'Member'),
           avatarUrl: sanitizeSafeUrl(typeof d.avatarUrl === 'string' ? d.avatarUrl : null),
+          bannerUrl: sanitizeSafeUrl(typeof d.bannerUrl === 'string' ? d.bannerUrl : null),
+          screenshotUrl: sanitizeSafeUrl(typeof d.screenshotUrl === 'string' ? d.screenshotUrl : null),
           characterName: typeof d.characterName === 'string' ? d.characterName : null,
           status: d.status === 'departed' ? 'departed' : 'active',
           verified: Boolean(d.verified),
@@ -385,6 +394,41 @@ export function subscribeGuildMembers(
       }
     }
   );
+}
+
+function mapUserFreeFireProfile(raw: unknown): UserFreeFireProfile | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const ff = raw as Record<string, unknown>;
+  const uid = typeof ff.uid === 'string' ? ff.uid.trim() : '';
+  const ign = typeof ff.ign === 'string' ? ff.ign.trim() : '';
+  if (!uid || !ign) return null;
+
+  let otherDetails: FreeFireProfileOtherDetails | null = null;
+  if (ff.otherDetails && typeof ff.otherDetails === 'object') {
+    const od = ff.otherDetails as Record<string, unknown>;
+    const guildName = typeof od.guildName === 'string' && od.guildName.trim() ? od.guildName.trim() : null;
+    const likes = typeof od.likes === 'number' && Number.isFinite(od.likes) ? od.likes : null;
+    const rank = typeof od.rank === 'string' && od.rank.trim() ? od.rank.trim() : null;
+    const signature = typeof od.signature === 'string' && od.signature.trim() ? od.signature.trim() : null;
+    const extraInfo = typeof od.extraInfo === 'string' && od.extraInfo.trim() ? od.extraInfo.trim() : null;
+    if (guildName || likes !== null || rank || signature || extraInfo) {
+      otherDetails = { guildName, likes, rank, signature, extraInfo };
+    }
+  }
+
+  return {
+    uid,
+    ign,
+    level: typeof ff.level === 'number' && Number.isFinite(ff.level) ? ff.level : null,
+    avatarUrl: sanitizeSafeUrl(typeof ff.avatarUrl === 'string' ? ff.avatarUrl : null),
+    bannerUrl: sanitizeSafeUrl(typeof ff.bannerUrl === 'string' ? ff.bannerUrl : null),
+    screenshotUrl: sanitizeSafeUrl(typeof ff.screenshotUrl === 'string' ? ff.screenshotUrl : null),
+    otherDetails,
+    verificationStatus: ff.verificationStatus === 'verified' ? 'verified' : 'pending_verification',
+    onboardingCompleted: Boolean(ff.onboardingCompleted),
+    modelUsed: typeof ff.modelUsed === 'string' ? ff.modelUsed : null,
+    extractedAt: typeof ff.extractedAt === 'string' ? ff.extractedAt : '',
+  };
 }
 
 export function subscribeMyUserProfile(
@@ -409,6 +453,7 @@ export function subscribeMyUserProfile(
         staffRole: (d.staffRole as StaffRole) || 'member',
         customRoleId: typeof d.customRoleId === 'string' ? d.customRoleId : null,
         disabled: Boolean(d.disabled),
+        freeFireProfile: mapUserFreeFireProfile(d.freeFireProfile),
         createdAt: d.createdAt,
         lastLoginAt: d.lastLoginAt,
         updatedAt: d.updatedAt,
@@ -493,6 +538,7 @@ export function subscribeAllUsers(
           staffRole: (d.staffRole as StaffRole) || 'member',
           customRoleId: typeof d.customRoleId === 'string' ? d.customRoleId : null,
           disabled: Boolean(d.disabled),
+          freeFireProfile: mapUserFreeFireProfile(d.freeFireProfile),
           createdAt: d.createdAt,
           lastLoginAt: d.lastLoginAt,
           updatedAt: d.updatedAt,
@@ -522,6 +568,14 @@ function mapRequestDoc(docSnap: { id: string; data: () => Record<string, unknown
     level: typeof d.level === 'number' ? d.level : null,
     totalGlory: typeof d.totalGlory === 'number' ? d.totalGlory : null,
     avatarUrl: sanitizeSafeUrl(typeof d.avatarUrl === 'string' ? d.avatarUrl : null),
+    bannerUrl: sanitizeSafeUrl(typeof d.bannerUrl === 'string' ? d.bannerUrl : null),
+    screenshotUrl: sanitizeSafeUrl(typeof d.screenshotUrl === 'string' ? d.screenshotUrl : null),
+    verificationMethod:
+      d.verificationMethod === 'ai_screenshot'
+        ? 'ai_screenshot'
+        : d.verificationMethod === 'manual_screenshot'
+          ? 'manual_screenshot'
+          : null,
     reason: typeof d.reason === 'string' ? d.reason : null,
     notes: typeof d.notes === 'string' ? d.notes : null,
     targetRole: d.targetRole ? normalizeRole(String(d.targetRole)) : 'Member',
@@ -716,12 +770,13 @@ export const logOwnerActivity = logStaffActivity;
 
 export async function uploadImageAsset(
   dataUrl: string,
-  folder: 'avatars' | 'site-assets',
+  folder: 'avatars' | 'site-assets' | 'verification-screenshots' | 'banners',
   fileKey: string
 ): Promise<string | null> {
   const user = auth.currentUser;
   const safeFallback = sanitizeSafeUrl(dataUrl);
   if (!user) return safeFallback;
+  if (!storage) return safeFallback;
 
   try {
     const cleanName = fileKey.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
@@ -732,7 +787,7 @@ export async function uploadImageAsset(
         await uploadString(ref, dataUrl, 'data_url');
         return await getDownloadURL(ref);
       })(),
-      2500,
+      3500,
       'Firebase Storage upload timed out'
     );
     return sanitizeSafeUrl(url) || safeFallback;
@@ -741,28 +796,171 @@ export async function uploadImageAsset(
   }
 }
 
-// --- Player AI Registration (Duplicate Prevention Across Roster & Active Queue) ---
+// --- Player Verification Request (Firebase Storage + Firestore Pending Queue) ---
 
-export async function registerVerifiedPlayer(params: {
-  analysis: ProfileAnalysisResult;
-  croppedAvatarDataUrl: string | null;
-}): Promise<{ outcome: 'registered' | 'queued'; uid: string; reason?: string }> {
+export async function submitPlayerVerificationRequest(params: {
+  playerId: string;
+  playerName?: string | null;
+  screenshotDataUrl: string;
+}): Promise<{ requestId: string; uid: string }> {
   const user = auth.currentUser;
   if (!user || !user.emailVerified) {
-    throw new Error('Verified Google Sign-In is required to register as a guild member.');
+    throw new Error('Verified Google Sign-In is required before submitting your Free Fire Player ID.');
   }
 
-  const executeRegistration = async (): Promise<{
-    outcome: 'registered' | 'queued';
-    uid: string;
-    reason?: string;
-  }> => {
-    const { analysis, croppedAvatarDataUrl } = params;
+  const cleanUid = sanitizeUid(params.playerId);
+  if (!isValidFreeFirePlayerId(cleanUid)) {
+    throw new Error(
+      'Enter a valid Free Fire Player ID (5 to 15 numeric digits only, no spaces or letters).'
+    );
+  }
+
+  const cleanScreenshot = sanitizeSafeUrl(params.screenshotDataUrl);
+  if (!cleanScreenshot || !cleanScreenshot.startsWith('data:image/')) {
+    throw new Error('Please upload a valid Free Fire profile screenshot image (JPG, PNG, or WEBP).');
+  }
+
+  const executeSubmission = async (): Promise<{ requestId: string; uid: string }> => {
+    // 1. Reject if Player ID already exists on verified guild_members
+    const existingMember = await getDoc(doc(db, 'guild_members', cleanUid));
+    if (existingMember.exists()) {
+      const mData = existingMember.data();
+      if (mData?.userUid && mData.userUid === user.uid && mData.verified) {
+        throw new Error(`Player ID ${cleanUid} is already verified and linked to your account.`);
+      }
+      throw new Error(
+        `Player ID ${cleanUid} is already registered in PRIME FLICK. Contact Guild Staff if you believe this is an error.`
+      );
+    }
+
+    // 2. Reject if Google account already has a verified player record
+    const existingAccountSnap = await getDocs(
+      query(collection(db, 'guild_members'), where('userUid', '==', user.uid), limit(1))
+    );
+    if (!existingAccountSnap.empty) {
+      const docData = existingAccountSnap.docs[0].data();
+      throw new Error(
+        `Your Google account is already linked to Player ID ${docData.uid || existingAccountSnap.docs[0].id}.`
+      );
+    }
+
+    // 3. Reject duplicate active pending/under_review submission
+    const myRequestsSnap = await getDocs(
+      query(collection(db, 'guild_member_requests'), where('userUid', '==', user.uid), limit(15))
+    );
+    const activeReq = myRequestsSnap.docs
+      .map((d) => d.data())
+      .find((r) => {
+        const st = normalizeApplicationStatus(r.status);
+        return st === 'pending' || st === 'under_review';
+      });
+    if (activeReq) {
+      throw new Error(
+        `You already have a verification request (${activeReq.uid || 'Pending'}) awaiting staff review. Cancel it first to submit a new one.`
+      );
+    }
+
+    // 4. Upload screenshot to Firebase Storage (with compressed safe fallback)
+    const storedScreenshotUrl = await uploadImageAsset(
+      cleanScreenshot,
+      'verification-screenshots',
+      cleanUid
+    );
+    if (!storedScreenshotUrl) {
+      throw new Error(
+        'Screenshot is too large or unsupported. Please choose a clearer compressed JPG/PNG screenshot.'
+      );
+    }
+
+    const submittedIgn = (params.playerName || '').trim().slice(0, 64) || 'Pending Verification';
+    const requestId = `req_${cleanUid}_${Date.now()}`;
+    const reason = 'Submitted Free Fire Player ID and profile screenshot for staff verification.';
+    const nowEntry: ApplicationHistoryEntry = {
+      status: 'pending',
+      action: 'Submitted Verification',
+      actorEmail: user.email || 'member@primeflick.local',
+      actorUid: user.uid,
+      at: getPakistanTimeString(),
+      note: `Player ID: ${cleanUid}`,
+    };
+
+    const reqPath = `guild_member_requests/${requestId}`;
+    try {
+      await setDoc(doc(db, 'guild_member_requests', requestId), {
+        id: requestId,
+        userUid: user.uid,
+        userEmail: user.email || null,
+        uid: cleanUid,
+        ign: submittedIgn,
+        level: null,
+        totalGlory: 0,
+        avatarUrl: null,
+        bannerUrl: null,
+        screenshotUrl: storedScreenshotUrl,
+        verificationMethod: 'manual_screenshot',
+        reason,
+        notes: null,
+        targetRole: 'Member',
+        status: 'pending',
+        seen: false,
+        history: [nowEntry],
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+        updatedByUid: user.uid,
+      });
+      return { requestId, uid: cleanUid };
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, reqPath);
+    }
+  };
+
+  return await withTimeout(
+    executeSubmission(),
+    12000,
+    'Submission timed out while saving to Firebase. Please check your connection and retry.'
+  );
+}
+
+// --- Confirm AI-Extracted Profile -> Save to User Profile + Pending Verification Queue ---
+
+export async function confirmExtractedPlayerProfile(params: {
+  analysis: ProfileAnalysisResult;
+  croppedAvatarDataUrl: string | null;
+  croppedBannerDataUrl: string | null;
+  screenshotDataUrl: string | null;
+}): Promise<{ uid: string; ign: string; queued: boolean }> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    throw new Error('Verified Google Sign-In is required to save your Free Fire profile.');
+  }
+
+  const executeConfirmation = async (): Promise<{ uid: string; ign: string; queued: boolean }> => {
+    const { analysis, croppedAvatarDataUrl, croppedBannerDataUrl, screenshotDataUrl } = params;
+
+    if (!analysis.certain || !analysis.ign || !analysis.uid || !isValidFreeFirePlayerId(analysis.uid)) {
+      throw new Error(
+        analysis.clarityReason ||
+          'Profile text is unclear or incomplete. Please upload a clearer Free Fire profile screenshot.'
+      );
+    }
+
+    const validAvatarDataUrl = sanitizeSafeUrl(croppedAvatarDataUrl);
+    if (!analysis.avatarBox || !validAvatarDataUrl) {
+      throw new Error(
+        'Could not extract the small square profile avatar near your nickname. Please upload a clearer Free Fire profile screenshot.'
+      );
+    }
+
+    const validBannerDataUrl = sanitizeSafeUrl(croppedBannerDataUrl);
+    if (!analysis.bannerBox || !validBannerDataUrl) {
+      throw new Error(
+        'Could not extract the wide horizontal profile banner separately from the avatar. Please upload a clearer Free Fire profile screenshot.'
+      );
+    }
+
     const token = await user.getIdToken();
+    ensureBackendAvailable('Profile verification');
 
-    ensureBackendAvailable('Player verification');
-
-    // 1. Server-side integrity check on AI extraction proof
     const valResp = await fetchWithTimeout(
       buildApiUrl('/api/player/validate-registration'),
       {
@@ -775,6 +973,504 @@ export async function registerVerifiedPlayer(params: {
           ign: analysis.ign,
           uid: analysis.uid,
           level: analysis.level,
+          hasAvatarBox: Boolean(analysis.avatarBox),
+          hasAvatarCrop: Boolean(validAvatarDataUrl),
+          hasBannerBox: Boolean(analysis.bannerBox),
+          hasBannerCrop: Boolean(validBannerDataUrl),
+          certain: analysis.certain,
+          analysisProof: analysis.analysisProof,
+          issuedAt: analysis.issuedAt,
+        }),
+      },
+      7000,
+      'Verification server timed out. Please check your connection and try again.'
+    );
+
+    const valData = await parseApiJsonResponse<{ valid?: boolean; error?: string }>(valResp);
+    if (!valResp.ok || !valData.valid) {
+      throw new Error(valData.error || 'Server verification of AI-extracted profile failed.');
+    }
+
+    const cleanUid = sanitizeUid(analysis.uid);
+    const cleanIgn = analysis.ign.trim().slice(0, 64);
+    const cleanLevel =
+      typeof analysis.level === 'number' && Number.isFinite(analysis.level)
+        ? Math.round(analysis.level)
+        : null;
+
+    const [storedAvatarUrl, storedBannerUrl, storedScreenshotUrl] = await Promise.all([
+      uploadImageAsset(validAvatarDataUrl, 'avatars', cleanUid),
+      uploadImageAsset(validBannerDataUrl, 'banners', cleanUid),
+      screenshotDataUrl
+        ? uploadImageAsset(screenshotDataUrl, 'verification-screenshots', cleanUid)
+        : Promise.resolve(null),
+    ]);
+
+    if (!storedAvatarUrl || !storedBannerUrl) {
+      throw new Error(
+        'Failed to store both the extracted Free Fire avatar and profile banner images. Please retry.'
+      );
+    }
+
+    const rawOther = analysis.otherDetails;
+    let cleanOtherDetails: FreeFireProfileOtherDetails | null = null;
+    if (rawOther) {
+      const guildName =
+        typeof rawOther.guildName === 'string' && rawOther.guildName.trim()
+          ? rawOther.guildName.trim().slice(0, 64)
+          : null;
+      const likes =
+        typeof rawOther.likes === 'number' && Number.isFinite(rawOther.likes) && rawOther.likes >= 0
+          ? Math.round(rawOther.likes)
+          : null;
+      const rank =
+        typeof rawOther.rank === 'string' && rawOther.rank.trim()
+          ? rawOther.rank.trim().slice(0, 64)
+          : null;
+      const signature =
+        typeof rawOther.signature === 'string' && rawOther.signature.trim()
+          ? rawOther.signature.trim().slice(0, 160)
+          : null;
+      const extraInfo =
+        typeof rawOther.extraInfo === 'string' && rawOther.extraInfo.trim()
+          ? rawOther.extraInfo.trim().slice(0, 180)
+          : null;
+
+      if (guildName || likes !== null || rank || signature || extraInfo) {
+        cleanOtherDetails = { guildName, likes, rank, signature, extraInfo };
+      }
+    }
+
+    const freeFireProfile: UserFreeFireProfile = {
+      uid: cleanUid,
+      ign: cleanIgn,
+      level: cleanLevel,
+      avatarUrl: storedAvatarUrl,
+      bannerUrl: storedBannerUrl,
+      screenshotUrl: storedScreenshotUrl,
+      otherDetails: cleanOtherDetails,
+      verificationStatus: 'pending_verification',
+      onboardingCompleted: true,
+      modelUsed: analysis.modelUsed ? analysis.modelUsed.slice(0, 128) : null,
+      extractedAt: getPakistanTimeString().slice(0, 64),
+    };
+
+    const userRef = doc(db, 'users', user.uid);
+    const userPath = `users/${user.uid}`;
+    try {
+      const userSnap = await getDoc(userRef);
+      const safePhoto = sanitizeSafeUrl(user.photoURL);
+      const cleanName = user.displayName ? user.displayName.trim().slice(0, 128) : null;
+      const cleanEmail = (user.email || 'user@primeflick.local').trim().slice(0, 128);
+
+      if (!userSnap.exists()) {
+        await setDoc(userRef, {
+          uid: user.uid,
+          email: cleanEmail,
+          displayName: cleanName,
+          photoURL: safePhoto,
+          staffRole: isUserOwner(user) ? 'owner' : 'member',
+          customRoleId: null,
+          disabled: false,
+          freeFireProfile,
+          createdAt: serverTimestamp(),
+          lastLoginAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+          updatedByUid: user.uid,
+        });
+      } else {
+        await updateDoc(userRef, {
+          email: cleanEmail,
+          displayName: cleanName,
+          photoURL: safePhoto,
+          freeFireProfile,
+          lastLoginAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+          updatedByUid: user.uid,
+        });
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, userPath);
+    }
+
+    // Also queue a Pending Verification review item if none exists yet and player is not already on guild_members
+    let queued = false;
+    try {
+      const [existingByUid, existingByAccount, myRequestsSnap] = await Promise.all([
+        getDoc(doc(db, 'guild_members', cleanUid)),
+        getDocs(query(collection(db, 'guild_members'), where('userUid', '==', user.uid), limit(1))),
+        getDocs(query(collection(db, 'guild_member_requests'), where('userUid', '==', user.uid), limit(15))),
+      ]);
+
+      const alreadyMember = existingByUid.exists() || !existingByAccount.empty;
+      const hasActiveReq = myRequestsSnap.docs.some((d) => {
+        const st = normalizeApplicationStatus(d.data().status);
+        return st === 'pending' || st === 'under_review';
+      });
+
+      if (!alreadyMember && !hasActiveReq) {
+        const requestId = `req_${cleanUid}_${Date.now()}`;
+        const reason =
+          'Extracted from Free Fire profile screenshot via Groq Vision AI (Pending independent UID verification).';
+        const nowEntry: ApplicationHistoryEntry = {
+          status: 'pending',
+          action: 'Submitted AI Screenshot Profile',
+          actorEmail: user.email || 'member@primeflick.local',
+          actorUid: user.uid,
+          at: getPakistanTimeString(),
+          note: `IGN: ${cleanIgn} · UID: ${cleanUid}${cleanLevel !== null ? ` · Lvl ${cleanLevel}` : ''}`,
+        };
+
+        await setDoc(doc(db, 'guild_member_requests', requestId), {
+          id: requestId,
+          userUid: user.uid,
+          userEmail: user.email || null,
+          uid: cleanUid,
+          ign: cleanIgn,
+          level: cleanLevel,
+          totalGlory: 0,
+          avatarUrl: storedAvatarUrl,
+          bannerUrl: storedBannerUrl,
+          screenshotUrl: storedScreenshotUrl,
+          verificationMethod: 'ai_screenshot',
+          reason,
+          notes: null,
+          targetRole: 'Member',
+          status: 'pending',
+          seen: false,
+          history: [nowEntry],
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+          updatedByUid: user.uid,
+        });
+        queued = true;
+      }
+    } catch (queueErr) {
+      console.warn(
+        'Verification review queue notice:',
+        queueErr instanceof Error ? queueErr.message : queueErr
+      );
+    }
+
+    return { uid: cleanUid, ign: cleanIgn, queued };
+  };
+
+  return await withTimeout(
+    executeConfirmation(),
+    15000,
+    'Saving profile timed out while waiting on Firebase. Please check your connection and try again.'
+  );
+}
+
+// --- Reprocess Already-Uploaded Saved Screenshot & Replace Incorrect Avatar/Banner in Firebase ---
+
+export async function reprocessMySavedProfile(): Promise<{
+  uid: string;
+  ign: string;
+  avatarUrl: string;
+  bannerUrl: string;
+  modelUsed: string;
+}> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    throw new Error('Verified Google Sign-In is required to reprocess your saved profile.');
+  }
+
+  const userRef = doc(db, 'users', user.uid);
+  const userSnap = await getDoc(userRef);
+  const userData = userSnap.exists() ? userSnap.data() : null;
+  const existingFf = mapUserFreeFireProfile(userData?.freeFireProfile);
+  const ownerFlag = isUserOwner(user);
+
+  let screenshotUrl = existingFf?.screenshotUrl || null;
+  let memberDocId: string | null = null;
+  let memberDocData: Record<string, unknown> | null = null;
+
+  const myMembersSnap = await getDocs(
+    query(collection(db, 'guild_members'), where('userUid', '==', user.uid), limit(5))
+  );
+  if (!myMembersSnap.empty) {
+    memberDocId = myMembersSnap.docs[0].id;
+    memberDocData = myMembersSnap.docs[0].data();
+    if (!screenshotUrl) {
+      screenshotUrl = sanitizeSafeUrl(
+        typeof memberDocData.screenshotUrl === 'string' ? memberDocData.screenshotUrl : null
+      );
+    }
+  } else if (existingFf?.uid) {
+    const byUidSnap = await getDoc(doc(db, 'guild_members', existingFf.uid));
+    if (byUidSnap.exists()) {
+      const mData = byUidSnap.data();
+      if (mData?.userUid === user.uid || ownerFlag) {
+        memberDocId = byUidSnap.id;
+        memberDocData = mData;
+        if (!screenshotUrl) {
+          screenshotUrl = sanitizeSafeUrl(
+            typeof mData.screenshotUrl === 'string' ? mData.screenshotUrl : null
+          );
+        }
+      }
+    }
+  }
+
+  const myReqSnap = await getDocs(
+    query(collection(db, 'guild_member_requests'), where('userUid', '==', user.uid), limit(10))
+  );
+  if (!screenshotUrl) {
+    for (const reqDoc of myReqSnap.docs) {
+      const rData = reqDoc.data();
+      const cand = sanitizeSafeUrl(
+        typeof rData.screenshotUrl === 'string' ? rData.screenshotUrl : null
+      );
+      if (cand) {
+        screenshotUrl = cand;
+        break;
+      }
+    }
+  }
+
+  if (!screenshotUrl) {
+    throw new Error(
+      'No saved original Free Fire profile screenshot was found in Firebase for your account. Please upload a fresh Free Fire profile screenshot.'
+    );
+  }
+
+  ensureBackendAvailable('Saved profile reprocessing');
+  const token = await user.getIdToken();
+
+  const resp = await fetchWithTimeout(
+    buildApiUrl('/api/ai/reprocess-saved-profile'),
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ screenshotUrl }),
+    },
+    45000,
+    'Reprocessing saved Free Fire screenshot timed out. Please try again.'
+  );
+
+  const data = await parseApiJsonResponse<{
+    success?: boolean;
+    extracted?: ProfileAnalysisResult;
+    error?: string;
+  }>(resp);
+
+  if (!resp.ok || !data.success || !data.extracted) {
+    throw new Error(
+      data.error ||
+        'Could not re-extract the avatar and banner from your saved screenshot. Please upload a clearer Free Fire profile screenshot.'
+    );
+  }
+
+  const extracted = data.extracted;
+  const validAvatarDataUrl = sanitizeSafeUrl(extracted.croppedAvatarDataUrl ?? null);
+  const validBannerDataUrl = sanitizeSafeUrl(extracted.croppedBannerDataUrl ?? null);
+
+  if (
+    !extracted.certain ||
+    !extracted.ign ||
+    !extracted.uid ||
+    !isValidFreeFirePlayerId(extracted.uid) ||
+    !extracted.avatarBox ||
+    !extracted.bannerBox ||
+    !validAvatarDataUrl ||
+    !validBannerDataUrl
+  ) {
+    throw new Error(
+      extracted.clarityReason ||
+        'Saved screenshot failed strict AVATAR + PROFILE BANNER validation. Please upload a clearer Free Fire profile screenshot.'
+    );
+  }
+
+  // Verify HMAC integrity token for dual crops before saving to Firebase
+  const valResp = await fetchWithTimeout(
+    buildApiUrl('/api/player/validate-registration'),
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        ign: extracted.ign,
+        uid: extracted.uid,
+        level: extracted.level,
+        hasAvatarBox: true,
+        hasAvatarCrop: true,
+        hasBannerBox: true,
+        hasBannerCrop: true,
+        certain: extracted.certain,
+        analysisProof: extracted.analysisProof,
+        issuedAt: extracted.issuedAt,
+      }),
+    },
+    7000,
+    'Verification server timed out during saved profile update.'
+  );
+
+  const valData = await parseApiJsonResponse<{ valid?: boolean; error?: string }>(valResp);
+  if (!valResp.ok || !valData.valid) {
+    throw new Error(valData.error || 'Reprocessed profile failed integrity verification.');
+  }
+
+  const cleanUid = sanitizeUid(extracted.uid);
+  const cleanIgn = extracted.ign.trim().slice(0, 64);
+  const cleanLevel =
+    typeof extracted.level === 'number' && Number.isFinite(extracted.level)
+      ? Math.round(extracted.level)
+      : existingFf?.level ?? null;
+
+  const [storedAvatarUrl, storedBannerUrl] = await Promise.all([
+    uploadImageAsset(validAvatarDataUrl, 'avatars', `${cleanUid}_v3`),
+    uploadImageAsset(validBannerDataUrl, 'banners', `${cleanUid}_v3`),
+  ]);
+
+  if (!storedAvatarUrl || !storedBannerUrl) {
+    throw new Error('Failed to upload the corrected avatar and banner images to Firebase.');
+  }
+
+  const nextOtherDetails: FreeFireProfileOtherDetails | null =
+    extracted.otherDetails || existingFf?.otherDetails || null;
+
+  const nextVerificationStatus: 'pending_verification' | 'verified' =
+    ownerFlag && existingFf?.verificationStatus === 'verified'
+      ? 'verified'
+      : 'pending_verification';
+
+  const updatedFreeFireProfile: UserFreeFireProfile = {
+    uid: cleanUid,
+    ign: cleanIgn,
+    level: cleanLevel,
+    avatarUrl: storedAvatarUrl,
+    bannerUrl: storedBannerUrl,
+    screenshotUrl,
+    otherDetails: nextOtherDetails,
+    verificationStatus: nextVerificationStatus,
+    onboardingCompleted: true,
+    modelUsed: extracted.modelUsed ? extracted.modelUsed.slice(0, 128) : 'groq-vision#v3',
+    extractedAt: getPakistanTimeString().slice(0, 64),
+  };
+
+  if (userSnap.exists()) {
+    await updateDoc(userRef, {
+      freeFireProfile: updatedFreeFireProfile,
+      updatedAt: serverTimestamp(),
+      updatedByUid: user.uid,
+    });
+  } else {
+    await setDoc(userRef, {
+      uid: user.uid,
+      email: (user.email || 'user@primeflick.local').trim().slice(0, 128),
+      displayName: user.displayName ? user.displayName.trim().slice(0, 128) : null,
+      photoURL: sanitizeSafeUrl(user.photoURL),
+      staffRole: ownerFlag ? 'owner' : 'member',
+      customRoleId: null,
+      disabled: false,
+      freeFireProfile: updatedFreeFireProfile,
+      createdAt: serverTimestamp(),
+      lastLoginAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+      updatedByUid: user.uid,
+    });
+  }
+
+  // Replace incorrect avatar/banner on guild_members/{uid} & guild_member_requests if authorized
+  const canUpdateRoster =
+    ownerFlag ||
+    (userData &&
+      userData.disabled === false &&
+      (userData.staffRole === 'admin' || userData.staffRole === 'moderator'));
+
+  if (memberDocId && memberDocData && canUpdateRoster) {
+    try {
+      await updateDoc(doc(db, 'guild_members', memberDocId), {
+        avatarUrl: storedAvatarUrl,
+        bannerUrl: storedBannerUrl,
+        ign: cleanIgn,
+        level: cleanLevel,
+        updatedAt: serverTimestamp(),
+        updatedByUid: user.uid,
+      });
+    } catch (memberErr) {
+      console.warn('Roster avatar update notice:', memberErr);
+    }
+  }
+
+  if (ownerFlag && !myReqSnap.empty) {
+    for (const reqDoc of myReqSnap.docs) {
+      try {
+        await updateDoc(doc(db, 'guild_member_requests', reqDoc.id), {
+          avatarUrl: storedAvatarUrl,
+          bannerUrl: storedBannerUrl,
+          updatedAt: serverTimestamp(),
+          updatedByUid: user.uid,
+        });
+      } catch (reqErr) {
+        console.warn('Request avatar update notice:', reqErr);
+      }
+    }
+  }
+
+  if (ownerFlag) {
+    await logStaffActivity(
+      'Reprocessed Saved Free Fire Profile',
+      `Updated verified square avatar and wide banner for ${cleanIgn} (${cleanUid}) from stored screenshot.`,
+      `users/${user.uid}`,
+      'success'
+    );
+  }
+
+  return {
+    uid: cleanUid,
+    ign: cleanIgn,
+    avatarUrl: storedAvatarUrl,
+    bannerUrl: storedBannerUrl,
+    modelUsed: updatedFreeFireProfile.modelUsed || 'groq-vision#v3',
+  };
+}
+
+// --- Player AI Registration (Always Enters Pending Verification Queue — Never Auto-Verifies) ---
+
+export async function registerVerifiedPlayer(params: {
+  analysis: ProfileAnalysisResult;
+  croppedAvatarDataUrl: string | null;
+  croppedBannerDataUrl?: string | null;
+  screenshotDataUrl?: string | null;
+}): Promise<{ outcome: 'registered' | 'queued'; uid: string; reason?: string }> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    throw new Error('Verified Google Sign-In is required to submit guild verification.');
+  }
+
+  const executeRegistration = async (): Promise<{
+    outcome: 'registered' | 'queued';
+    uid: string;
+    reason?: string;
+  }> => {
+    const { analysis, croppedAvatarDataUrl, croppedBannerDataUrl, screenshotDataUrl } = params;
+    const token = await user.getIdToken();
+
+    ensureBackendAvailable('Player verification');
+
+    const valResp = await fetchWithTimeout(
+      buildApiUrl('/api/player/validate-registration'),
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          ign: analysis.ign,
+          uid: analysis.uid,
+          level: analysis.level,
+          hasAvatarBox: Boolean(analysis.avatarBox),
+          hasAvatarCrop: Boolean(croppedAvatarDataUrl),
+          hasBannerBox: Boolean(analysis.bannerBox),
+          hasBannerCrop: Boolean(croppedBannerDataUrl),
           certain: analysis.certain,
           analysisProof: analysis.analysisProof,
           issuedAt: analysis.issuedAt,
@@ -794,7 +1490,6 @@ export async function registerVerifiedPlayer(params: {
     const cleanLevel = typeof analysis.level === 'number' ? Math.round(analysis.level) : null;
     const uidValid = isValidPlayerUid(cleanUid);
 
-    // 2. Prevent duplicate UID and duplicate registration by same Google account
     if (uidValid) {
       const existingMember = await getDoc(doc(db, 'guild_members', cleanUid));
       if (existingMember.exists()) {
@@ -804,12 +1499,9 @@ export async function registerVerifiedPlayer(params: {
       }
     }
 
-    const existingAccountQuery = query(
-      collection(db, 'guild_members'),
-      where('userUid', '==', user.uid),
-      limit(1)
+    const existingAccountSnap = await getDocs(
+      query(collection(db, 'guild_members'), where('userUid', '==', user.uid), limit(1))
     );
-    const existingAccountSnap = await getDocs(existingAccountQuery);
     if (!existingAccountSnap.empty) {
       const docData = existingAccountSnap.docs[0].data();
       throw new Error(
@@ -817,7 +1509,6 @@ export async function registerVerifiedPlayer(params: {
       );
     }
 
-    // 3. Prevent duplicate pending / under_review applications by the same user
     const myRequestsSnap = await getDocs(
       query(collection(db, 'guild_member_requests'), where('userUid', '==', user.uid), limit(15))
     );
@@ -829,81 +1520,65 @@ export async function registerVerifiedPlayer(params: {
       });
     if (activeReq) {
       throw new Error(
-        `You already have an active application (${activeReq.ign || 'Unknown'} · Status: ${String(activeReq.status).replace('_', ' ')}). Wait for review or cancel it before submitting again.`
+        `You already have an active application (${activeReq.ign || 'Pending'} · Status: ${String(activeReq.status).replace('_', ' ')}). Wait for review or cancel it before submitting again.`
       );
     }
 
-    // 4. Upload extracted avatar (bounded 2.5s timeout -> fast inline compressed JPEG fallback)
-    const storedAvatarUrl = croppedAvatarDataUrl
-      ? await uploadImageAsset(croppedAvatarDataUrl, 'avatars', cleanUid || user.uid)
-      : null;
+    const [storedAvatarUrl, storedBannerUrl, storedScreenshotUrl] = await Promise.all([
+      croppedAvatarDataUrl
+        ? uploadImageAsset(croppedAvatarDataUrl, 'avatars', cleanUid || user.uid)
+        : Promise.resolve(null),
+      croppedBannerDataUrl
+        ? uploadImageAsset(croppedBannerDataUrl, 'banners', cleanUid || user.uid)
+        : Promise.resolve(null),
+      screenshotDataUrl
+        ? uploadImageAsset(screenshotDataUrl, 'verification-screenshots', cleanUid || user.uid)
+        : Promise.resolve(null),
+    ]);
 
-    // 5. Route uncertain extractions to review queue
-    const missingFields = !cleanIgn || !uidValid || cleanLevel === null;
-    if (!analysis.certain || missingFields) {
-      const reason = 'Partial or uncertain AI extraction. Sent to Guild Staff/Owner review.';
-      const safeReqUid = uidValid ? cleanUid : `pending_${Date.now()}`;
-      const requestId = `req_${safeReqUid}_${Date.now()}`;
-      const nowEntry: ApplicationHistoryEntry = {
-        status: 'pending',
-        action: 'Submitted Application',
-        actorEmail: user.email || 'member@primeflick.local',
-        actorUid: user.uid,
-        at: getPakistanTimeString(),
-        note: reason,
-      };
+    const reason =
+      'Submitted profile screenshot for Guild Staff verification (awaiting manual approval).';
+    const safeReqUid = uidValid ? cleanUid : `pending_${Date.now()}`;
+    const requestId = `req_${safeReqUid}_${Date.now()}`;
+    const nowEntry: ApplicationHistoryEntry = {
+      status: 'pending',
+      action: 'Submitted Application',
+      actorEmail: user.email || 'member@primeflick.local',
+      actorUid: user.uid,
+      at: getPakistanTimeString(),
+      note: reason,
+    };
 
-      await setDoc(doc(db, 'guild_member_requests', requestId), {
-        id: requestId,
-        userUid: user.uid,
-        userEmail: user.email || null,
-        uid: cleanUid || 'UNABLE_TO_DETECT',
-        ign: cleanIgn || 'Unable to detect',
-        level: cleanLevel,
-        totalGlory: 0,
-        avatarUrl: storedAvatarUrl,
-        reason,
-        notes: null,
-        targetRole: 'Member',
-        status: 'pending',
-        seen: false,
-        history: [nowEntry],
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-        updatedByUid: user.uid,
-      });
+    await setDoc(doc(db, 'guild_member_requests', requestId), {
+      id: requestId,
+      userUid: user.uid,
+      userEmail: user.email || null,
+      uid: cleanUid || 'UNABLE_TO_DETECT',
+      ign: cleanIgn || 'Pending Verification',
+      level: cleanLevel,
+      totalGlory: 0,
+      avatarUrl: storedAvatarUrl,
+      bannerUrl: storedBannerUrl,
+      screenshotUrl: storedScreenshotUrl,
+      verificationMethod: 'ai_screenshot',
+      reason,
+      notes: null,
+      targetRole: 'Member',
+      status: 'pending',
+      seen: false,
+      history: [nowEntry],
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+      updatedByUid: user.uid,
+    });
 
-      return { outcome: 'queued', uid: cleanUid || 'UNABLE_TO_DETECT', reason };
-    }
-
-    // 6. Confident unique extraction -> Save directly to guild_members
-    const memberPath = `guild_members/${cleanUid}`;
-    try {
-      await setDoc(doc(db, 'guild_members', cleanUid), {
-        uid: cleanUid,
-        userUid: user.uid,
-        ign: cleanIgn,
-        level: cleanLevel,
-        totalGlory: 0,
-        role: 'Member',
-        avatarUrl: storedAvatarUrl,
-        characterName: null,
-        status: 'active',
-        verified: true,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-        updatedByUid: user.uid,
-      });
-      return { outcome: 'registered', uid: cleanUid };
-    } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, memberPath);
-    }
+    return { outcome: 'queued', uid: cleanUid || 'Pending Review', reason };
   };
 
   return await withTimeout(
     executeRegistration(),
-    10000,
-    'Registration timed out after 10 seconds while waiting on network/Firebase. Please check your connection and try again.'
+    12000,
+    'Registration timed out after 12 seconds while waiting on network/Firebase. Please check your connection and try again.'
   );
 }
 
@@ -965,6 +1640,8 @@ export async function saveApplicationChanges(input: {
   level: number | null;
   targetRole: GuildRole;
   notes?: string | null;
+  avatarUrl?: string | null;
+  bannerUrl?: string | null;
   status?: 'pending' | 'under_review';
 }): Promise<void> {
   const user = auth.currentUser;
@@ -1006,7 +1683,7 @@ export async function saveApplicationChanges(input: {
       note: cleanNotes || undefined,
     });
 
-    await updateDoc(reqRef, {
+    const updatePayload: Record<string, unknown> = {
       uid: cleanUid,
       ign: cleanIgn,
       level: input.level,
@@ -1019,7 +1696,16 @@ export async function saveApplicationChanges(input: {
       history,
       updatedAt: serverTimestamp(),
       updatedByUid: user.uid,
-    });
+    };
+
+    if (input.avatarUrl !== undefined) {
+      updatePayload.avatarUrl = sanitizeSafeUrl(input.avatarUrl);
+    }
+    if (input.bannerUrl !== undefined) {
+      updatePayload.bannerUrl = sanitizeSafeUrl(input.bannerUrl);
+    }
+
+    await updateDoc(reqRef, updatePayload);
 
     await logStaffActivity(
       'Saved Application Changes',
@@ -1040,7 +1726,15 @@ export async function saveApplicationChanges(input: {
 
 export async function approveGuildMemberRequest(
   requestId: string,
-  overrides?: { uid?: string; ign?: string; level?: number | null; role?: GuildRole; notes?: string | null }
+  overrides?: {
+    uid?: string;
+    ign?: string;
+    level?: number | null;
+    role?: GuildRole;
+    notes?: string | null;
+    avatarUrl?: string | null;
+    bannerUrl?: string | null;
+  }
 ): Promise<void> {
   const user = auth.currentUser;
   if (!user || !user.emailVerified) {
@@ -1074,11 +1768,24 @@ export async function approveGuildMemberRequest(
     }
 
     const finalIgn = (overrides?.ign || d.ign).trim().slice(0, 64);
-    if (!finalIgn || finalIgn.toLowerCase() === 'unable to detect') {
-      throw new Error('Valid Player IGN is required before accepting.');
+    if (
+      !finalIgn ||
+      finalIgn.toLowerCase() === 'unable to detect' ||
+      finalIgn.toLowerCase() === 'pending verification'
+    ) {
+      throw new Error('Verified Player IGN is required before accepting.');
     }
     const finalLevel = overrides?.level !== undefined ? overrides.level : d.level;
     const finalRole = overrides?.role ? normalizeRole(overrides.role) : d.targetRole || 'Member';
+    const finalAvatarUrl =
+      overrides?.avatarUrl !== undefined
+        ? sanitizeSafeUrl(overrides.avatarUrl)
+        : sanitizeSafeUrl(d.avatarUrl);
+    const finalBannerUrl =
+      overrides?.bannerUrl !== undefined
+        ? sanitizeSafeUrl(overrides.bannerUrl)
+        : sanitizeSafeUrl(d.bannerUrl ?? null);
+    const finalScreenshotUrl = sanitizeSafeUrl(d.screenshotUrl ?? null);
     const finalNotes =
       overrides?.notes !== undefined
         ? overrides.notes
@@ -1105,7 +1812,9 @@ export async function approveGuildMemberRequest(
       level: finalLevel,
       totalGlory: d.totalGlory ?? 0,
       role: finalRole,
-      avatarUrl: sanitizeSafeUrl(d.avatarUrl),
+      avatarUrl: finalAvatarUrl,
+      bannerUrl: finalBannerUrl,
+      screenshotUrl: finalScreenshotUrl,
       characterName: null,
       status: 'active',
       verified: true,
@@ -1119,6 +1828,8 @@ export async function approveGuildMemberRequest(
       uid: finalUid,
       ign: finalIgn,
       level: finalLevel,
+      avatarUrl: finalAvatarUrl,
+      bannerUrl: finalBannerUrl,
       targetRole: finalRole,
       notes: finalNotes,
       seen: true,
@@ -1142,6 +1853,7 @@ export async function approveGuildMemberRequest(
       error instanceof Error &&
       (error.message.includes('already') ||
         error.message.includes('Valid Player') ||
+        error.message.includes('Verified Player') ||
         error.message.includes('not found'))
     ) {
       throw error;
@@ -1609,6 +2321,9 @@ export async function upsertGuildMemberOwner(input: {
   role: GuildRole;
   status?: 'active' | 'departed';
   avatarUrl?: string | null;
+  bannerUrl?: string | null;
+  userUid?: string | null;
+  characterName?: string | null;
 }): Promise<void> {
   const user = auth.currentUser;
   if (!user || !user.emailVerified) {
@@ -1628,8 +2343,15 @@ export async function upsertGuildMemberOwner(input: {
 
   try {
     const existing = await getDoc(memberRef);
+    const existingData = existing.exists() ? existing.data() : null;
     const data = {
       uid,
+      userUid:
+        input.userUid !== undefined
+          ? input.userUid
+          : typeof existingData?.userUid === 'string'
+            ? existingData.userUid
+            : null,
       ign,
       level: input.level,
       totalGlory: input.totalGlory ?? 0,
@@ -1637,8 +2359,17 @@ export async function upsertGuildMemberOwner(input: {
       avatarUrl:
         input.avatarUrl !== undefined
           ? sanitizeSafeUrl(input.avatarUrl)
-          : existing.exists()
-            ? sanitizeSafeUrl(existing.data()?.avatarUrl ?? null)
+          : sanitizeSafeUrl(existingData?.avatarUrl ?? null),
+      bannerUrl:
+        input.bannerUrl !== undefined
+          ? sanitizeSafeUrl(input.bannerUrl)
+          : sanitizeSafeUrl(existingData?.bannerUrl ?? null),
+      screenshotUrl: sanitizeSafeUrl(existingData?.screenshotUrl ?? null),
+      characterName:
+        input.characterName !== undefined
+          ? input.characterName
+          : typeof existingData?.characterName === 'string'
+            ? existingData.characterName
             : null,
       status: input.status === 'departed' ? ('departed' as const) : ('active' as const),
       verified: true,

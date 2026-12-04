@@ -1,18 +1,34 @@
-import React from 'react';
-import { Loader2, Menu, Moon, ShieldAlert, Sun } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  ChevronDown,
+  Clock,
+  Loader2,
+  LogOut,
+  Menu,
+  Moon,
+  ShieldAlert,
+  ShieldCheck,
+  Sun,
+  UserCheck,
+} from 'lucide-react';
 import { AboutPage } from './components/AboutPage';
 import { AdminPage } from './components/AdminPage';
+import { CrimsonParticlesCanvas } from './components/CrimsonParticlesCanvas';
 import { DiscordComingSoonModal } from './components/DiscordComingSoonModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { GuildMemberOnboardingModal } from './components/GuildMemberOnboardingModal';
 import { HomePage } from './components/HomePage';
 import { LeaderboardPage } from './components/LeaderboardPage';
+import { PendingVerificationScreen } from './components/PendingVerificationScreen';
+import { PlayerIdSetupScreen } from './components/PlayerIdSetupScreen';
 import { PlayerPage } from './components/PlayerPage';
-import { PrimeFlickWideLogo } from './components/PrimeFlickLogo';
+import { PrimeFlickEmblem, PrimeFlickWideLogo } from './components/PrimeFlickLogo';
 import { Sidebar } from './components/Sidebar';
 import { SignOutConfirmModal } from './components/SignOutConfirmModal';
 import { SiteFooter } from './components/SiteFooter';
+import { WelcomeScreen } from './components/WelcomeScreen';
 import { GuildProvider, useGuild } from './context/GuildContext';
+import { resolvePublicAssetUrl } from './lib/apiConfig';
 
 function PrimeFlickShell() {
   const {
@@ -30,13 +46,63 @@ function PrimeFlickShell() {
     hasPanelAccess,
     signingIn,
     signInGoogle,
+    requestSignOut,
     user,
+    authReady,
+    userProfile,
+    verifiedMember,
+    activeApplication,
+    membersLoaded,
+    userProfileLoaded,
+    ownerBypassedOnboarding,
+    setOnboardingModalOpen,
   } = useGuild();
+
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const [headerAvatarFailed, setHeaderAvatarFailed] = useState(false);
+  const profileMenuRef = useRef<HTMLDivElement | null>(null);
+
+  const activeAvatarRaw =
+    verifiedMember?.avatarUrl || userProfile?.freeFireProfile?.avatarUrl || null;
+  const headerAvatarUrl = activeAvatarRaw ? resolvePublicAssetUrl(activeAvatarRaw) : null;
+  const headerIgn =
+    verifiedMember?.ign ||
+    userProfile?.freeFireProfile?.ign ||
+    user?.displayName ||
+    'PRIME FLICK Player';
+  const headerUid = verifiedMember?.uid || userProfile?.freeFireProfile?.uid || null;
+  const headerVerified = Boolean(verifiedMember);
+
+  useEffect(() => {
+    setHeaderAvatarFailed(false);
+  }, [headerAvatarUrl]);
+
+  useEffect(() => {
+    if (!profileMenuOpen) return;
+    const handleOutsideClick = (event: MouseEvent | TouchEvent) => {
+      if (profileMenuRef.current && !profileMenuRef.current.contains(event.target as Node)) {
+        setProfileMenuOpen(false);
+      }
+    };
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setProfileMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('touchstart', handleOutsideClick);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('touchstart', handleOutsideClick);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [profileMenuOpen]);
 
   if (startupError) {
     return (
-      <div className="min-h-screen w-full bg-[#212121] text-white flex items-center justify-center p-6">
-        <div className="max-w-md w-full rounded-2xl bg-[#303030] border border-[#3A3A3A] p-6 space-y-4 shadow-2xl">
+      <div className="min-h-screen w-full bg-[#000000] text-white flex items-center justify-center p-6">
+        <div className="max-w-md w-full rounded-2xl bg-[#171717] border border-[#3A3A3A] p-6 space-y-4 shadow-2xl">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl bg-[#DC143C]/20 border border-[#DC143C]/40 flex items-center justify-center text-[#DC143C]">
               <ShieldAlert className="w-5 h-5" />
@@ -50,12 +116,133 @@ function PrimeFlickShell() {
           <button
             type="button"
             onClick={() => window.location.reload()}
-            className="min-h-[42px] px-5 rounded-xl bg-[#DC143C] hover:bg-[#b91032] text-white text-xs font-semibold tracking-wider uppercase cursor-pointer"
+            className="min-h-[44px] px-5 rounded-xl bg-[#DC143C] hover:bg-[#b91032] text-white text-xs font-semibold tracking-wider uppercase cursor-pointer"
           >
             Reload PRIME FLICK
           </button>
         </div>
       </div>
+    );
+  }
+
+  // Wait for Firebase Auth, roster, and user profile snapshot so onboarded users enter straight into dashboard
+  if (!authReady || (user && user.emailVerified && (!membersLoaded || !userProfileLoaded))) {
+    return (
+      <div className="relative min-h-screen w-full bg-[#000000] text-white flex flex-col items-center justify-center p-6 overflow-hidden">
+        <CrimsonParticlesCanvas density="subtle" />
+        <div
+          className="pointer-events-none absolute inset-0"
+          style={{
+            background:
+              'radial-gradient(ellipse 65% 45% at 50% 45%, rgba(220,20,60,0.16) 0%, rgba(0,0,0,0) 70%)',
+          }}
+          aria-hidden="true"
+        />
+        <div className="relative z-10 flex flex-col items-center gap-4">
+          <div className="pf-anim-logo">
+            <PrimeFlickEmblem size={68} customUrl={siteConfig.branding.logoUrl || null} />
+          </div>
+          <div className="flex items-center gap-2 text-xs font-mono tracking-widest uppercase text-zinc-400">
+            <Loader2 className="w-4 h-4 animate-spin text-[#DC143C]" />
+            <span>Loading PRIME FLICK...</span>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Step 1: Welcome Screen (unauthenticated visitors)
+  if (!user) {
+    return (
+      <>
+        <WelcomeScreen />
+        <SignOutConfirmModal />
+      </>
+    );
+  }
+
+  // Guard: Unverified email on Google/Firebase account
+  if (!user.emailVerified) {
+    return (
+      <div className="min-h-screen w-full bg-[#000000] text-white flex items-center justify-center p-6">
+        <div className="max-w-md w-full rounded-2xl bg-[#141417] border border-[#DC143C]/45 p-6 space-y-4 shadow-2xl">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-[#DC143C]/20 border border-[#DC143C]/40 flex items-center justify-center text-[#DC143C]">
+              <ShieldAlert className="w-5 h-5" />
+            </div>
+            <div>
+              <h1 className="text-base font-bold">Email Verification Required</h1>
+              <p className="text-xs text-zinc-400">{user.email || 'Signed-in account'}</p>
+            </div>
+          </div>
+          <p className="text-sm text-zinc-300 leading-relaxed">
+            Your Google account must have a verified email address to access PRIME FLICK. Please
+            verify your email or sign in with another Google account.
+          </p>
+          <button
+            type="button"
+            onClick={requestSignOut}
+            className="min-h-[44px] px-4 rounded-xl bg-[#DC143C] hover:bg-[#b91032] text-white text-xs font-semibold inline-flex items-center gap-2 cursor-pointer"
+          >
+            <LogOut className="w-4 h-4" />
+            <span>Sign Out</span>
+          </button>
+        </div>
+        <SignOutConfirmModal />
+      </div>
+    );
+  }
+
+  // Guard: Disabled user account
+  if (userProfile?.disabled && !isOwner) {
+    return (
+      <div className="min-h-screen w-full bg-[#000000] text-white flex items-center justify-center p-6">
+        <div className="max-w-md w-full rounded-2xl bg-[#141417] border border-[#DC143C]/45 p-6 space-y-4 shadow-2xl">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-[#DC143C]/20 border border-[#DC143C]/40 flex items-center justify-center text-[#DC143C]">
+              <ShieldAlert className="w-5 h-5" />
+            </div>
+            <div>
+              <h1 className="text-base font-bold">Account Access Disabled</h1>
+              <p className="text-xs text-zinc-400">{user.email}</p>
+            </div>
+          </div>
+          <p className="text-sm text-zinc-300 leading-relaxed">
+            {authError || 'Your access to PRIME FLICK has been disabled by the Guild Owner.'}
+          </p>
+          <button
+            type="button"
+            onClick={requestSignOut}
+            className="min-h-[44px] px-4 rounded-xl bg-[#DC143C] hover:bg-[#b91032] text-white text-xs font-semibold inline-flex items-center gap-2 cursor-pointer"
+          >
+            <LogOut className="w-4 h-4" />
+            <span>Sign Out</span>
+          </button>
+        </div>
+        <SignOutConfirmModal />
+      </div>
+    );
+  }
+
+  // Step 2 & 3: Free Fire Profile Screenshot Onboarding (enters dashboard immediately after user confirms extracted profile)
+  const staffBypass = (isOwner || hasPanelAccess) && ownerBypassedOnboarding;
+  const hasCompletedOnboarding = Boolean(
+    verifiedMember || userProfile?.freeFireProfile?.onboardingCompleted
+  );
+  if (!hasCompletedOnboarding && !staffBypass) {
+    if (activeApplication) {
+      return (
+        <>
+          <PendingVerificationScreen />
+          <SignOutConfirmModal />
+        </>
+      );
+    }
+    return (
+      <>
+        <PlayerIdSetupScreen />
+        <SignOutConfirmModal />
+      </>
     );
   }
 
@@ -73,13 +260,13 @@ function PrimeFlickShell() {
 
       <div className="flex-1 min-w-0 flex flex-col min-h-screen">
         {!isAdminView && (
-          <header className="sticky top-0 z-20 h-14 px-4 sm:px-6 flex items-center justify-between gap-4 bg-white/95 dark:bg-[#212121]/95 backdrop-blur-sm border-b border-zinc-200 dark:border-[#3A3A3A]">
-            <div className="flex items-center gap-3 min-w-0">
+          <header className="sticky top-0 z-20 h-14 px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-4 bg-white/95 dark:bg-[#212121]/95 backdrop-blur-sm border-b border-zinc-200 dark:border-[#3A3A3A]">
+            <div className="flex items-center gap-2 sm:gap-3 min-w-0">
               <button
                 type="button"
                 onClick={toggleSidebar}
                 aria-label="Open navigation menu"
-                className={`min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center text-zinc-600 dark:text-[#A1A1AA] hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-[#303030] transition-colors cursor-pointer shrink-0 ${
+                className={`min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center text-zinc-600 dark:text-[#A1A1AA] hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-[#303030] transition-colors cursor-pointer shrink-0 ${
                   sidebarOpen ? 'lg:hidden' : ''
                 }`}
               >
@@ -89,7 +276,7 @@ function PrimeFlickShell() {
               <button
                 type="button"
                 onClick={() => setActivePage('home')}
-                className="cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#DC143C] rounded-lg"
+                className="cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#DC143C] rounded-lg min-w-0 truncate"
               >
                 <PrimeFlickWideLogo
                   branding={siteConfig.branding}
@@ -98,15 +285,142 @@ function PrimeFlickShell() {
               </button>
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
               <button
                 type="button"
                 onClick={toggleTheme}
                 aria-label="Toggle light or dark theme"
-                className="min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center text-zinc-600 dark:text-[#A1A1AA] hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-[#303030] transition-colors cursor-pointer"
+                className="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center text-zinc-600 dark:text-[#A1A1AA] hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-[#303030] transition-colors cursor-pointer"
               >
                 {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
               </button>
+
+              {user && (
+                <div ref={profileMenuRef} className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setProfileMenuOpen((prev) => !prev)}
+                    aria-expanded={profileMenuOpen}
+                    aria-haspopup="menu"
+                    aria-label="Open player profile menu"
+                    className="min-h-[44px] pl-1.5 pr-2 sm:pr-2.5 rounded-xl bg-zinc-100 dark:bg-[#171717] border border-zinc-200 dark:border-[#3A3A3A] hover:border-[#DC143C]/70 flex items-center gap-2 transition-colors cursor-pointer"
+                  >
+                    {headerAvatarUrl && !headerAvatarFailed ? (
+                      <img
+                        src={headerAvatarUrl}
+                        alt={`${headerIgn} avatar`}
+                        referrerPolicy="no-referrer"
+                        onError={() => setHeaderAvatarFailed(true)}
+                        className="w-7 h-7 aspect-square rounded-lg object-cover object-center border border-[#DC143C]/50 bg-black shrink-0"
+                      />
+                    ) : (
+                      <div className="w-7 h-7 aspect-square rounded-lg bg-[#212121] border border-[#3A3A3A] flex items-center justify-center p-1 shrink-0">
+                        <PrimeFlickEmblem
+                          size={18}
+                          customUrl={siteConfig.branding.logoUrl || null}
+                        />
+                      </div>
+                    )}
+                    <span className="hidden sm:inline max-w-[110px] truncate text-xs font-semibold text-zinc-900 dark:text-white">
+                      {headerIgn}
+                    </span>
+                    <ChevronDown
+                      className={`w-3.5 h-3.5 text-zinc-500 dark:text-[#A1A1AA] transition-transform ${
+                        profileMenuOpen ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </button>
+
+                  {profileMenuOpen && (
+                    <div
+                      role="menu"
+                      aria-label="Player Profile Menu"
+                      className="absolute right-0 mt-2 w-64 rounded-2xl bg-[#141418] border border-zinc-800 shadow-2xl p-2 text-white z-40"
+                    >
+                      <div className="p-2.5 rounded-xl bg-[#1B1B21] border border-zinc-800/90 flex items-center gap-3">
+                        {headerAvatarUrl && !headerAvatarFailed ? (
+                          <img
+                            src={headerAvatarUrl}
+                            alt={`${headerIgn} profile icon`}
+                            referrerPolicy="no-referrer"
+                            onError={() => setHeaderAvatarFailed(true)}
+                            className="w-10 h-10 aspect-square rounded-xl object-cover object-center border border-[#DC143C]/60 bg-black shrink-0"
+                          />
+                        ) : (
+                          <div className="w-10 h-10 aspect-square rounded-xl bg-[#242429] border border-zinc-700 flex items-center justify-center p-1.5 shrink-0">
+                            <PrimeFlickEmblem
+                              size={26}
+                              customUrl={siteConfig.branding.logoUrl || null}
+                            />
+                          </div>
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs font-bold text-white truncate">{headerIgn}</div>
+                          {headerUid && (
+                            <div className="text-[11px] font-mono-tabular text-zinc-400 truncate">
+                              UID: {headerUid}
+                            </div>
+                          )}
+                          <div className="mt-1 inline-flex items-center gap-1 text-[10px] font-semibold">
+                            {headerVerified ? (
+                              <span className="inline-flex items-center gap-1 text-emerald-400">
+                                <ShieldCheck className="w-3 h-3" />
+                                <span>Verified</span>
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 text-amber-300">
+                                <Clock className="w-3 h-3" />
+                                <span>Pending Verification</span>
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="mt-1.5 space-y-1">
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setProfileMenuOpen(false);
+                            setActivePage('player');
+                          }}
+                          className="w-full min-h-[44px] px-3 rounded-xl hover:bg-[#23232A] text-left text-xs font-medium text-zinc-200 hover:text-white flex items-center gap-2.5 cursor-pointer transition-colors"
+                        >
+                          <UserCheck className="w-4 h-4 text-[#DC143C] shrink-0" />
+                          <span>My Player Profile</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setProfileMenuOpen(false);
+                            setOnboardingModalOpen(true);
+                          }}
+                          className="w-full min-h-[44px] px-3 rounded-xl hover:bg-[#23232A] text-left text-xs font-medium text-zinc-200 hover:text-white flex items-center gap-2.5 cursor-pointer transition-colors"
+                        >
+                          <ShieldCheck className="w-4 h-4 text-[#DC143C] shrink-0" />
+                          <span>Profile &amp; Verification</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setProfileMenuOpen(false);
+                            requestSignOut();
+                          }}
+                          className="w-full min-h-[44px] px-3 rounded-xl hover:bg-[#DC143C]/15 text-left text-xs font-medium text-red-300 hover:text-red-200 flex items-center gap-2.5 cursor-pointer transition-colors"
+                        >
+                          <LogOut className="w-4 h-4 text-[#DC143C] shrink-0" />
+                          <span>Sign Out</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           </header>
         )}

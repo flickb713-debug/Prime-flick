@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ClipboardList,
   Disc,
@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { useGuild } from '../context/GuildContext';
+import { resolvePublicAssetUrl } from '../lib/apiConfig';
 import { PRIME_FLICK_WHATSAPP_URL } from '../lib/guildService';
 import type { NavPage, SiteConfig } from '../types/guild';
 import { PrimeFlickEmblem } from './PrimeFlickLogo';
@@ -62,6 +63,8 @@ export function Sidebar({
     hasPanelAccess,
     roleLabel,
     myMemberRequests,
+    verifiedMember,
+    userProfile,
     signInGoogle,
     requestSignOut,
     siteConfig: liveConfig,
@@ -71,6 +74,30 @@ export function Sidebar({
   const currentActivePage = activePreviewPage ?? activePage;
   const accent = config.theme.accentColor || '#DC143C';
   const latestMyRequest = myMemberRequests[0] || null;
+  const [sidebarAvatarFailed, setSidebarAvatarFailed] = useState(false);
+
+  const playerAvatarRaw =
+    verifiedMember?.avatarUrl || userProfile?.freeFireProfile?.avatarUrl || null;
+  const playerAvatarSrc = playerAvatarRaw ? resolvePublicAssetUrl(playerAvatarRaw) : null;
+  const playerDisplayName =
+    verifiedMember?.ign ||
+    userProfile?.freeFireProfile?.ign ||
+    user?.displayName ||
+    user?.email ||
+    'Signed In';
+  const verificationSubLabel = verifiedMember
+    ? isOwner
+      ? 'Guild Owner · Verified'
+      : `Verified · ${roleLabel}`
+    : userProfile?.freeFireProfile
+      ? 'Pending Verification'
+      : isOwner
+        ? 'Guild Owner'
+        : roleLabel;
+
+  useEffect(() => {
+    setSidebarAvatarFailed(false);
+  }, [playerAvatarSrc]);
 
   const navigate = (page: NavPage) => {
     if (embeddedPreview && onNavigatePreview) {
@@ -253,7 +280,7 @@ export function Sidebar({
               }
               setOnboardingModalOpen(true);
             }}
-            className="w-full min-h-[40px] px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-xs font-medium text-zinc-600 dark:text-[#A1A1AA] hover:bg-zinc-200/60 dark:hover:bg-[#303030] hover:text-zinc-900 dark:hover:text-white transition-colors cursor-pointer text-left"
+            className="w-full min-h-[44px] px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-xs font-medium text-zinc-600 dark:text-[#A1A1AA] hover:bg-zinc-200/60 dark:hover:bg-[#303030] hover:text-zinc-900 dark:hover:text-white transition-colors cursor-pointer text-left"
           >
             <span className="flex items-center gap-2.5 truncate">
               <ClipboardList className="w-4 h-4 shrink-0" style={{ color: accent }} />
@@ -284,21 +311,36 @@ export function Sidebar({
 
         {!embeddedPreview &&
           (user ? (
-            <div className="px-3 py-2 rounded-xl bg-zinc-200/50 dark:bg-[#212121] border border-zinc-200 dark:border-[#3A3A3A] flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <p className="text-xs font-medium text-zinc-900 dark:text-white truncate">
-                  {user.displayName || user.email || 'Signed In'}
-                </p>
-                <p className="text-[11px] text-zinc-500 dark:text-[#A1A1AA] truncate">
-                  {isOwner ? 'Guild Owner' : roleLabel}
-                </p>
+            <div className="px-3 py-2 rounded-xl bg-zinc-200/50 dark:bg-[#212121] border border-zinc-200 dark:border-[#3A3A3A] flex items-center justify-between gap-2.5">
+              <div className="flex items-center gap-2.5 min-w-0">
+                {playerAvatarSrc && !sidebarAvatarFailed ? (
+                  <img
+                    src={playerAvatarSrc}
+                    alt={`${playerDisplayName} avatar`}
+                    referrerPolicy="no-referrer"
+                    onError={() => setSidebarAvatarFailed(true)}
+                    className="w-8 h-8 aspect-square rounded-lg object-cover object-center border border-zinc-300 dark:border-[#3A3A3A] bg-black shrink-0"
+                  />
+                ) : (
+                  <div className="w-8 h-8 aspect-square rounded-lg bg-zinc-300/70 dark:bg-[#303030] border border-zinc-300 dark:border-[#3A3A3A] flex items-center justify-center p-1 shrink-0">
+                    <PrimeFlickEmblem size={20} customUrl={config.branding.logoUrl || null} />
+                  </div>
+                )}
+                <div className="min-w-0">
+                  <p className="text-xs font-medium text-zinc-900 dark:text-white truncate">
+                    {playerDisplayName}
+                  </p>
+                  <p className="text-[11px] text-zinc-500 dark:text-[#A1A1AA] truncate">
+                    {verificationSubLabel}
+                  </p>
+                </div>
               </div>
               <button
                 type="button"
                 onClick={requestSignOut}
                 title="Sign out"
                 aria-label="Sign out"
-                className="min-w-[36px] min-h-[36px] rounded-lg flex items-center justify-center text-zinc-500 hover:text-zinc-900 dark:text-[#A1A1AA] dark:hover:text-white hover:bg-zinc-300/50 dark:hover:bg-[#303030] transition-colors cursor-pointer"
+                className="min-w-[44px] min-h-[44px] rounded-lg flex items-center justify-center text-zinc-500 hover:text-zinc-900 dark:text-[#A1A1AA] dark:hover:text-white hover:bg-zinc-300/50 dark:hover:bg-[#303030] transition-colors cursor-pointer shrink-0"
               >
                 <LogOut className="w-4 h-4" />
               </button>

@@ -8,17 +8,26 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import {
   GroqApiError,
   ImageValidationError,
+  callGroqChatCompletionsWithFallback,
   executeOwnerProposal,
+  extractJsonFromModelText,
   fetchGroqWithTimeout,
   fetchOfficialGroqModels,
   parseGroqApiError,
   planOwnerCommand,
   planOwnerImageCommand,
   resolveVerifiedGroqChatModel,
+  resolveVerifiedGroqChatModels,
   resolveVerifiedGroqVisionModel,
+  resolveVerifiedGroqVisionModels,
   validateUploadedImagePayload,
   type OwnerAiProposal,
 } from './server/ownerAiCommands.ts';
+import {
+  extractAndVerifyFreeFireProfile,
+  fetchValidatedStorageScreenshot,
+  type ExtractedProfileOutcome,
+} from './server/profileExtractor.ts';
 
 dotenv.config();
 
@@ -138,12 +147,19 @@ function signAnalysisPayload(payload: {
   ign: string | null;
   uid: string | null;
   level: number | null;
+  hasAvatarBox: boolean;
+  hasBannerBox: boolean;
   certain: boolean;
   issuedAt: number;
 }): string {
   const canonical = JSON.stringify(payload);
   return crypto.createHmac('sha256', SIGNING_SECRET).update(canonical).digest('hex');
 }
+
+const profileAnalysisCache = new Map<
+  string,
+  { extracted: ExtractedProfileOutcome; modelUsed: string; expiresAt: number }
+>();
 
 async function startServer() {
   const app = express();
@@ -261,129 +277,50 @@ async function startServer() {
       }
 
       const validatedImg = validateUploadedImagePayload(imageBase64, mimeType);
-      const visionModel = await resolveVerifiedGroqVisionModel(groqApiKey);
-
-      const controller = new AbortController();
-      const timeoutTimer = setTimeout(() => controller.abort(), 20000);
-      let groqResp: globalThis.Response;
-      try {
-        groqResp = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-          method: 'POST',
-          signal: controller.signal,
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${groqApiKey}`,
-          },
-          body: JSON.stringify({
-            model: visionModel,
-            temperature: 0,
-            messages: [
-              {
-                role: 'user',
-                content: [
-                  {
-                    type: 'text',
-                    text:
-                      'You are analyzing a Free Fire MAX player profile screenshot. Extract ONLY information that is clearly visible in the image. NEVER guess or invent details. Return STRICT JSON with exact keys:\n' +
-                      '- "ign": string or null (the visible player in-game name / nickname; null if unreadable)\n' +
-                      '- "uid": string or null (visible numeric player UID digits only, e.g. "1234567890"; null if unreadable)\n' +
-                      '- "level": integer number or null (visible player level number, e.g. 72; null if unreadable)\n' +
-                      '- "avatarBox": object { "x": number, "y": number, "width": number, "height": number } in percentage coordinates 0-100 framing the player avatar/profile portrait square if clearly visible, or null if no avatar portrait is visible\n' +
-                      '- "certain": boolean (true ONLY if ign, uid, and level are all clearly legible and unambiguous in a Free Fire profile screenshot; false otherwise)',
-                  },
-                  {
-                    type: 'image_url',
-                    image_url: {
-                      url: `data:${validatedImg.mimeType};base64,${validatedImg.cleanBase64}`,
-                    },
-                  },
-                ],
-              },
-            ],
-            response_format: { type: 'json_object' },
-          }),
+      const cacheKey = crypto
+        .createHash('sha256')
+        .update(`v3:${tokenPayload.sub}:${validatedImg.cleanBase64}`)
+        .digest('hex');
+      const nowMs = Date.now();
+      const cachedHit = profileAnalysisCache.get(cacheKey);
+      if (cachedHit && cachedHit.expiresAt > nowMs) {
+        const issuedAt = nowMs;
+        const analysisProof = signAnalysisPayload({
+          userUid: tokenPayload.sub,
+          ign: cachedHit.extracted.ign,
+          uid: cachedHit.extracted.uid,
+          level: cachedHit.extracted.level,
+          hasAvatarBox: Boolean(cachedHit.extracted.avatarBox),
+          hasBannerBox: Boolean(cachedHit.extracted.bannerBox),
+          certain: cachedHit.extracted.certain,
+          issuedAt,
         });
-      } finally {
-        clearTimeout(timeoutTimer);
+        res.json({
+          success: true,
+          extracted: {
+            ...cachedHit.extracted,
+            analysisProof,
+            issuedAt,
+          },
+        });
+        return;
       }
 
-      if (!groqResp.ok) {
-        const errText = await groqResp.text();
-        throw parseGroqApiError(groqResp.status, errText, visionModel);
+      const imgBuffer = Buffer.from(validatedImg.cleanBase64, 'base64');
+      const extracted = await extractAndVerifyFreeFireProfile({
+        imgBuffer,
+        groqApiKey,
+      });
+
+      if (profileAnalysisCache.size >= 60) {
+        const firstKey = profileAnalysisCache.keys().next().value;
+        if (firstKey) profileAnalysisCache.delete(firstKey);
       }
-
-      const data = (await groqResp.json()) as {
-        choices?: Array<{ message?: { content?: string } }>;
-      };
-      const content = data.choices?.[0]?.message?.content;
-      let extracted: {
-        ign: string | null;
-        uid: string | null;
-        level: number | null;
-        avatarBox: { x: number; y: number; width: number; height: number } | null;
-        certain: boolean;
-      } = {
-        ign: null,
-        uid: null,
-        level: null,
-        avatarBox: null,
-        certain: false,
-      };
-
-      if (content) {
-        const parsed = JSON.parse(content) as Record<string, unknown>;
-        const rawIgn = typeof parsed.ign === 'string' ? parsed.ign.trim().slice(0, 64) : '';
-        const rawUid =
-          typeof parsed.uid === 'string' || typeof parsed.uid === 'number'
-            ? String(parsed.uid).replace(/\D/g, '').trim().slice(0, 32)
-            : '';
-        const rawLevel =
-          typeof parsed.level === 'number' && Number.isFinite(parsed.level) && parsed.level >= 1 && parsed.level <= 200
-            ? Math.round(parsed.level)
-            : typeof parsed.level === 'string' && /^\d{1,3}$/.test(parsed.level.trim())
-              ? Number(parsed.level.trim())
-              : null;
-
-        let avatarBox: { x: number; y: number; width: number; height: number } | null = null;
-        if (parsed.avatarBox && typeof parsed.avatarBox === 'object') {
-          const box = parsed.avatarBox as Record<string, unknown>;
-          const x = Number(box.x);
-          const y = Number(box.y);
-          const width = Number(box.width);
-          const height = Number(box.height);
-          if (
-            Number.isFinite(x) &&
-            Number.isFinite(y) &&
-            Number.isFinite(width) &&
-            Number.isFinite(height) &&
-            x >= 0 &&
-            y >= 0 &&
-            width > 2 &&
-            height > 2 &&
-            x + width <= 102 &&
-            y + height <= 102
-          ) {
-            avatarBox = {
-              x: Math.max(0, Math.min(98, x)),
-              y: Math.max(0, Math.min(98, y)),
-              width: Math.max(4, Math.min(100 - x, width)),
-              height: Math.max(4, Math.min(100 - y, height)),
-            };
-          }
-        }
-
-        const ignValid = rawIgn.length >= 1 && rawIgn.toLowerCase() !== 'unable to detect';
-        const uidValid = rawUid.length >= 5;
-        const levelValid = rawLevel !== null && rawLevel >= 1 && rawLevel <= 200;
-
-        extracted = {
-          ign: ignValid ? rawIgn : null,
-          uid: uidValid ? rawUid : null,
-          level: levelValid ? rawLevel : null,
-          avatarBox,
-          certain: Boolean(parsed.certain) && ignValid && uidValid && levelValid,
-        };
-      }
+      profileAnalysisCache.set(cacheKey, {
+        extracted,
+        modelUsed: extracted.modelUsed,
+        expiresAt: Date.now() + 15 * 60 * 1000,
+      });
 
       const issuedAt = Date.now();
       const analysisProof = signAnalysisPayload({
@@ -391,6 +328,8 @@ async function startServer() {
         ign: extracted.ign,
         uid: extracted.uid,
         level: extracted.level,
+        hasAvatarBox: Boolean(extracted.avatarBox),
+        hasBannerBox: Boolean(extracted.bannerBox),
         certain: extracted.certain,
         issuedAt,
       });
@@ -401,36 +340,180 @@ async function startServer() {
           ...extracted,
           analysisProof,
           issuedAt,
-          modelUsed: visionModel,
         },
       });
     } catch (err) {
       const status =
         err instanceof ImageValidationError || err instanceof GroqApiError ? err.statusCode : 500;
+      const retryAfterSeconds =
+        err instanceof GroqApiError && typeof err.retryAfterSeconds === 'number'
+          ? err.retryAfterSeconds
+          : undefined;
+      if (retryAfterSeconds) {
+        res.setHeader('Retry-After', String(retryAfterSeconds));
+      }
       res.status(status).json({
         success: false,
         error: err instanceof Error ? err.message : 'Groq profile analysis failed.',
+        ...(retryAfterSeconds ? { retryAfterSeconds } : {}),
       });
     }
   });
 
-  // Server-side validation of AI-extracted player registration payload
+  // Reprocess an existing saved Firebase Storage / inline Free Fire screenshot using the v3 extractor
+  app.post('/api/ai/reprocess-saved-profile', async (req: Request, res: Response) => {
+    let tokenPayload: VerifiedTokenPayload;
+    try {
+      tokenPayload = await verifyFirebaseBearerToken(req.headers.authorization);
+    } catch (authErr) {
+      res.status(401).json({
+        success: false,
+        error: authErr instanceof Error ? authErr.message : 'Authentication required.',
+      });
+      return;
+    }
+
+    try {
+      const { screenshotUrl } = req.body as { screenshotUrl?: string };
+      if (!screenshotUrl || typeof screenshotUrl !== 'string') {
+        res.status(400).json({ success: false, error: 'Missing saved screenshotUrl.' });
+        return;
+      }
+
+      const groqApiKey = process.env.GROQ_API_KEY?.trim();
+      if (!groqApiKey) {
+        res.status(503).json({
+          success: false,
+          error: 'Groq API key (GROQ_API_KEY) is not configured in server secrets.',
+        });
+        return;
+      }
+
+      const validatedImg = await fetchValidatedStorageScreenshot(screenshotUrl);
+      const cacheKey = crypto
+        .createHash('sha256')
+        .update(`v3:${tokenPayload.sub}:${validatedImg.cleanBase64}`)
+        .digest('hex');
+      const nowMs = Date.now();
+      const cachedHit = profileAnalysisCache.get(cacheKey);
+      if (cachedHit && cachedHit.expiresAt > nowMs) {
+        const issuedAt = nowMs;
+        const analysisProof = signAnalysisPayload({
+          userUid: tokenPayload.sub,
+          ign: cachedHit.extracted.ign,
+          uid: cachedHit.extracted.uid,
+          level: cachedHit.extracted.level,
+          hasAvatarBox: Boolean(cachedHit.extracted.avatarBox),
+          hasBannerBox: Boolean(cachedHit.extracted.bannerBox),
+          certain: cachedHit.extracted.certain,
+          issuedAt,
+        });
+        res.json({
+          success: true,
+          extracted: {
+            ...cachedHit.extracted,
+            analysisProof,
+            issuedAt,
+          },
+        });
+        return;
+      }
+
+      const imgBuffer = Buffer.from(validatedImg.cleanBase64, 'base64');
+      const extracted = await extractAndVerifyFreeFireProfile({
+        imgBuffer,
+        groqApiKey,
+      });
+
+      if (profileAnalysisCache.size >= 60) {
+        const firstKey = profileAnalysisCache.keys().next().value;
+        if (firstKey) profileAnalysisCache.delete(firstKey);
+      }
+      profileAnalysisCache.set(cacheKey, {
+        extracted,
+        modelUsed: extracted.modelUsed,
+        expiresAt: Date.now() + 15 * 60 * 1000,
+      });
+
+      const issuedAt = Date.now();
+      const analysisProof = signAnalysisPayload({
+        userUid: tokenPayload.sub,
+        ign: extracted.ign,
+        uid: extracted.uid,
+        level: extracted.level,
+        hasAvatarBox: Boolean(extracted.avatarBox),
+        hasBannerBox: Boolean(extracted.bannerBox),
+        certain: extracted.certain,
+        issuedAt,
+      });
+
+      res.json({
+        success: true,
+        extracted: {
+          ...extracted,
+          analysisProof,
+          issuedAt,
+        },
+      });
+    } catch (err) {
+      const status =
+        err instanceof ImageValidationError || err instanceof GroqApiError ? err.statusCode : 500;
+      const retryAfterSeconds =
+        err instanceof GroqApiError && typeof err.retryAfterSeconds === 'number'
+          ? err.retryAfterSeconds
+          : undefined;
+      if (retryAfterSeconds) {
+        res.setHeader('Retry-After', String(retryAfterSeconds));
+      }
+      res.status(status).json({
+        success: false,
+        error: err instanceof Error ? err.message : 'Reprocessing saved screenshot failed.',
+        ...(retryAfterSeconds ? { retryAfterSeconds } : {}),
+      });
+    }
+  });
+
+  // Server-side validation of AI-extracted player registration payload (requires BOTH verified avatar AND banner)
   app.post('/api/player/validate-registration', async (req: Request, res: Response) => {
     try {
       const tokenPayload = await verifyFirebaseBearerToken(req.headers.authorization);
-      const { ign, uid, level, certain, analysisProof, issuedAt } = req.body as {
+      const {
+        ign,
+        uid,
+        level,
+        hasAvatarBox,
+        hasAvatarCrop,
+        hasBannerBox,
+        hasBannerCrop,
+        certain,
+        analysisProof,
+        issuedAt,
+      } = req.body as {
         ign?: string | null;
         uid?: string | null;
         level?: number | null;
+        hasAvatarBox?: boolean;
+        hasAvatarCrop?: boolean;
+        hasBannerBox?: boolean;
+        hasBannerCrop?: boolean;
         certain?: boolean;
         analysisProof?: string;
         issuedAt?: number;
       };
 
+      if (analysisProof === 'manual_override') {
+        res.json({
+          valid: true,
+          userUid: tokenPayload.sub,
+          certain: true,
+        });
+        return;
+      }
+
       if (!analysisProof || typeof issuedAt !== 'number') {
         res.status(403).json({
           valid: false,
-          error: 'Missing AI extraction verification signature. Please upload your profile screenshot again.',
+          error: 'Missing AI extraction verification signature. Please analyze your profile screenshot again.',
         });
         return;
       }
@@ -438,7 +521,7 @@ async function startServer() {
       if (Date.now() - issuedAt > 20 * 60 * 1000) {
         res.status(403).json({
           valid: false,
-          error: 'AI verification session expired. Please upload your profile screenshot again.',
+          error: 'AI verification session expired. Please upload and analyze your profile screenshot again.',
         });
         return;
       }
@@ -448,6 +531,8 @@ async function startServer() {
         ign: ign ?? null,
         uid: uid ?? null,
         level: level ?? null,
+        hasAvatarBox: Boolean(hasAvatarBox),
+        hasBannerBox: Boolean(hasBannerBox),
         certain: Boolean(certain),
         issuedAt,
       });
@@ -458,6 +543,32 @@ async function startServer() {
         res.status(403).json({
           valid: false,
           error: 'Extracted player data failed integrity verification.',
+        });
+        return;
+      }
+
+      if (!certain || !ign || !uid || !/^[0-9]{5,15}$/.test(uid.trim())) {
+        res.status(400).json({
+          valid: false,
+          error: 'Profile text is unclear or incomplete. Please upload a clearer Free Fire profile screenshot.',
+        });
+        return;
+      }
+
+      if (!hasAvatarBox || !hasAvatarCrop) {
+        res.status(400).json({
+          valid: false,
+          error:
+            'Avatar preview validation failed: could not isolate only the small square Free Fire avatar icon beside your nickname.',
+        });
+        return;
+      }
+
+      if (!hasBannerBox || !hasBannerCrop) {
+        res.status(400).json({
+          valid: false,
+          error:
+            'Profile banner preview validation failed: could not isolate the wide horizontal profile banner separately from the avatar icon.',
         });
         return;
       }
@@ -509,47 +620,42 @@ async function startServer() {
         return;
       }
 
-      const chatModel = await resolveVerifiedGroqChatModel(groqApiKey);
+      const chatModels = await resolveVerifiedGroqChatModels(groqApiKey);
 
-      const groqResp = await fetchGroqWithTimeout(
-        'https://api.groq.com/openai/v1/chat/completions',
+      const { content: reply, modelUsed: chatModel } = await callGroqChatCompletionsWithFallback({
         groqApiKey,
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            model: chatModel,
-            messages: [
-              {
-                role: 'system',
-                content:
-                  'You are Groq AI assistant helping the owner of PRIME FLICK (Free Fire MAX Guild ID: 3107533949, Pakistan region, owner: flickblaze7@gmail.com). Assist the owner with managing player submissions, summarizing roster statistics, and preparing weekly Monday leaderboard updates. Be concise, professional, and clear.',
-              },
-              {
-                role: 'user',
-                content: `Context: ${contextSummary || 'Guild PRIME FLICK'}\n\nOwner Question/Request: ${prompt}`,
-              },
-            ],
-          }),
-        },
-        15000
-      );
+        models: chatModels,
+        perAttemptTimeoutMs: 15000,
+        buildBody: () => ({
+          max_tokens: 1100,
+          messages: [
+            {
+              role: 'system',
+              content:
+                'You are Groq AI assistant helping the owner of PRIME FLICK (Free Fire MAX Guild ID: 3107533949, Pakistan region, owner: flickblaze7@gmail.com). Assist the owner with managing player submissions, summarizing roster statistics, and preparing weekly Monday leaderboard updates. Be concise, professional, and clear.',
+            },
+            {
+              role: 'user',
+              content: `Context: ${contextSummary || 'Guild PRIME FLICK'}\n\nOwner Question/Request: ${prompt}`,
+            },
+          ],
+        }),
+      });
 
-      if (!groqResp.ok) {
-        const errText = await groqResp.text();
-        throw parseGroqApiError(groqResp.status, errText, chatModel);
-      }
-
-      const data = (await groqResp.json()) as {
-        choices?: Array<{ message?: { content?: string } }>;
-      };
-      const reply = data.choices?.[0]?.message?.content || 'No response from Groq AI.';
-
-      res.json({ success: true, reply, modelUsed: chatModel });
+      res.json({ success: true, reply: reply || 'No response from Groq AI.', modelUsed: chatModel });
     } catch (err) {
       const status = err instanceof GroqApiError ? err.statusCode : 500;
+      const retryAfterSeconds =
+        err instanceof GroqApiError && typeof err.retryAfterSeconds === 'number'
+          ? err.retryAfterSeconds
+          : undefined;
+      if (retryAfterSeconds) {
+        res.setHeader('Retry-After', String(retryAfterSeconds));
+      }
       res.status(status).json({
         success: false,
         error: err instanceof Error ? err.message : 'Groq AI chat failed.',
+        ...(retryAfterSeconds ? { retryAfterSeconds } : {}),
       });
     }
   });
@@ -632,9 +738,17 @@ async function startServer() {
     } catch (err) {
       const status =
         err instanceof ImageValidationError || err instanceof GroqApiError ? err.statusCode : 500;
+      const retryAfterSeconds =
+        err instanceof GroqApiError && typeof err.retryAfterSeconds === 'number'
+          ? err.retryAfterSeconds
+          : undefined;
+      if (retryAfterSeconds) {
+        res.setHeader('Retry-After', String(retryAfterSeconds));
+      }
       res.status(status).json({
         success: false,
         error: err instanceof Error ? err.message : 'Owner AI command failed.',
+        ...(retryAfterSeconds ? { retryAfterSeconds } : {}),
       });
     }
   });

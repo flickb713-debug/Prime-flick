@@ -10,9 +10,11 @@ import {
   Eye,
   FileSearch,
   History,
+  ImagePlus,
   Loader2,
   Save,
   UserCheck,
+  X,
   XCircle,
 } from 'lucide-react';
 import { useGuild } from '../../context/GuildContext';
@@ -22,11 +24,43 @@ import {
   markApplicationSeen,
   rejectGuildMemberRequest,
   saveApplicationChanges,
+  uploadImageAsset,
 } from '../../lib/guildService';
 import type { ApplicationStatus, GuildMemberRequest, GuildRole } from '../../types/guild';
 import { ChangeReviewConfirmModal, type DiffFieldItem } from './ChangeReviewConfirmModal';
 
 const ROLES: GuildRole[] = ['Leader', 'Acting Leader', 'Officer', 'Elder', 'Member'];
+
+async function compressStaffImage(file: File, maxSide: number): Promise<string> {
+  const rawUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Could not read selected image.'));
+    reader.readAsDataURL(file);
+  });
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('Unsupported image format.'));
+    el.src = rawUrl;
+  });
+  const w0 = img.naturalWidth || img.width || 1;
+  const h0 = img.naturalHeight || img.height || 1;
+  const scale = Math.min(1, maxSide / Math.max(w0, h0));
+  const w = Math.max(1, Math.round(w0 * scale));
+  const h = Math.max(1, Math.round(h0 * scale));
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return rawUrl;
+  ctx.drawImage(img, 0, 0, w, h);
+  for (const q of [0.84, 0.72, 0.55]) {
+    const out = canvas.toDataURL('image/jpeg', q);
+    if (out.length <= 320000) return out;
+  }
+  return canvas.toDataURL('image/jpeg', 0.42);
+}
 
 type QueueTab = 'active' | 'pending' | 'under_review' | 'approved' | 'rejected' | 'cancelled' | 'all';
 
@@ -76,6 +110,8 @@ interface RequestFormState {
   level: string;
   role: GuildRole;
   notes: string;
+  avatarUrl: string;
+  bannerUrl: string;
   queueStatus: 'pending' | 'under_review';
 }
 
@@ -87,7 +123,9 @@ export function PlayerRequestsView({ onFeedback }: PlayerRequestsViewProps) {
   const { guildMemberRequests, members, isOwner, permissions } = useGuild();
   const [tab, setTab] = useState<QueueTab>('active');
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [uploadingKey, setUploadingKey] = useState<string | null>(null);
   const [expandedHistory, setExpandedHistory] = useState<Record<string, boolean>>({});
+  const [previewScreenshotUrl, setPreviewScreenshotUrl] = useState<string | null>(null);
 
   const [edits, setEdits] = useState<Record<string, RequestFormState>>({});
 
@@ -136,10 +174,13 @@ export function PlayerRequestsView({ onFeedback }: PlayerRequestsViewProps) {
   const getForm = (req: GuildMemberRequest): RequestFormState =>
     edits[req.id] || {
       uid: req.uid === 'UNABLE_TO_DETECT' ? '' : req.uid,
-      ign: req.ign === 'Unable to detect' ? '' : req.ign,
+      ign:
+        req.ign === 'Unable to detect' || req.ign === 'Pending Verification' ? '' : req.ign,
       level: req.level !== null ? String(req.level) : '',
       role: req.targetRole || 'Member',
       notes: req.notes || '',
+      avatarUrl: req.avatarUrl || '',
+      bannerUrl: req.bannerUrl || '',
       queueStatus: req.status === 'under_review' ? 'under_review' : 'pending',
     };
 
@@ -185,6 +226,33 @@ export function PlayerRequestsView({ onFeedback }: PlayerRequestsViewProps) {
     }
   };
 
+  const handleUploadReqMedia = async (
+    req: GuildMemberRequest,
+    field: 'avatarUrl' | 'bannerUrl',
+    file: File
+  ) => {
+    const key = `${req.id}:${field}`;
+    setUploadingKey(key);
+    onFeedback(null);
+    try {
+      const dataUrl = await compressStaffImage(file, field === 'avatarUrl' ? 420 : 1200);
+      const url = await uploadImageAsset(
+        dataUrl,
+        field === 'avatarUrl' ? 'avatars' : 'banners',
+        req.uid || req.id
+      );
+      if (!url) throw new Error('Unable to prepare uploaded image.');
+      updateField(req, field, url);
+    } catch (err) {
+      onFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Failed to attach image.',
+      });
+    } finally {
+      setUploadingKey(null);
+    }
+  };
+
   const handleSaveChanges = async (
     req: GuildMemberRequest,
     forcedStatus?: 'pending' | 'under_review'
@@ -201,6 +269,8 @@ export function PlayerRequestsView({ onFeedback }: PlayerRequestsViewProps) {
         level: form.level.trim() ? Number(form.level.trim()) : null,
         targetRole: form.role,
         notes: form.notes.trim() || null,
+        avatarUrl: form.avatarUrl.trim() || null,
+        bannerUrl: form.bannerUrl.trim() || null,
         status: targetStatus,
       });
       clearEdit(req.id);
@@ -235,6 +305,8 @@ export function PlayerRequestsView({ onFeedback }: PlayerRequestsViewProps) {
           level: form.level.trim() ? Number(form.level.trim()) : null,
           role: form.role,
           notes: form.notes.trim() || null,
+          avatarUrl: form.avatarUrl.trim() || null,
+          bannerUrl: form.bannerUrl.trim() || null,
         });
         clearEdit(req.id);
         onFeedback({
@@ -478,6 +550,34 @@ export function PlayerRequestsView({ onFeedback }: PlayerRequestsViewProps) {
                   )}
                 </div>
 
+                {req.screenshotUrl && (
+                  <div className="rounded-xl bg-[#212121] border border-[#3A3A3A] p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <img
+                        src={req.screenshotUrl}
+                        alt={`Screenshot for ${req.uid}`}
+                        onClick={() => setPreviewScreenshotUrl(req.screenshotUrl || null)}
+                        className="w-24 h-16 rounded-lg object-cover border border-[#3A3A3A] bg-black cursor-pointer shrink-0"
+                      />
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-white">
+                          Submitted Profile Screenshot
+                        </div>
+                        <div className="text-[11px] text-[#A1A1AA]">
+                          Click image to inspect Free Fire Player ID and nickname before approving.
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewScreenshotUrl(req.screenshotUrl || null)}
+                      className="min-h-[34px] px-3 rounded-lg bg-[#171717] border border-[#3A3A3A] hover:border-[#DC143C] text-xs font-semibold text-white cursor-pointer shrink-0"
+                    >
+                      Inspect Screenshot
+                    </button>
+                  </div>
+                )}
+
                 {canEditForm && (
                   <div className="pt-3 border-t border-[#3A3A3A] space-y-3">
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
@@ -542,6 +642,72 @@ export function PlayerRequestsView({ onFeedback }: PlayerRequestsViewProps) {
                           <option value="under_review">Under Review</option>
                         </select>
                       </label>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div className="text-[11px] text-[#A1A1AA] space-y-1">
+                        <span>Free Fire Avatar URL / Upload</span>
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="text"
+                            value={form.avatarUrl}
+                            onChange={(e) => updateField(req, 'avatarUrl', e.target.value)}
+                            placeholder="https://... or upload avatar"
+                            className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-[#212121] border border-[#3A3A3A] text-xs text-white focus:outline-none focus:border-[#DC143C]"
+                          />
+                          <label className="min-h-[34px] px-2.5 rounded-xl bg-[#212121] border border-[#3A3A3A] hover:border-[#DC143C] text-xs font-semibold text-white inline-flex items-center gap-1 cursor-pointer shrink-0">
+                            {uploadingKey === `${req.id}:avatarUrl` ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#DC143C]" />
+                            ) : (
+                              <ImagePlus className="w-3.5 h-3.5 text-[#DC143C]" />
+                            )}
+                            <span>Upload</span>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              disabled={Boolean(uploadingKey)}
+                              onChange={(e) => {
+                                const f = e.target.files?.[0];
+                                e.target.value = '';
+                                if (f) void handleUploadReqMedia(req, 'avatarUrl', f);
+                              }}
+                              className="hidden"
+                            />
+                          </label>
+                        </div>
+                      </div>
+
+                      <div className="text-[11px] text-[#A1A1AA] space-y-1">
+                        <span>Free Fire Banner URL / Upload</span>
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="text"
+                            value={form.bannerUrl}
+                            onChange={(e) => updateField(req, 'bannerUrl', e.target.value)}
+                            placeholder="https://... or upload profile banner"
+                            className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-[#212121] border border-[#3A3A3A] text-xs text-white focus:outline-none focus:border-[#DC143C]"
+                          />
+                          <label className="min-h-[34px] px-2.5 rounded-xl bg-[#212121] border border-[#3A3A3A] hover:border-[#DC143C] text-xs font-semibold text-white inline-flex items-center gap-1 cursor-pointer shrink-0">
+                            {uploadingKey === `${req.id}:bannerUrl` ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#DC143C]" />
+                            ) : (
+                              <ImagePlus className="w-3.5 h-3.5 text-[#DC143C]" />
+                            )}
+                            <span>Upload</span>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              disabled={Boolean(uploadingKey)}
+                              onChange={(e) => {
+                                const f = e.target.files?.[0];
+                                e.target.value = '';
+                                if (f) void handleUploadReqMedia(req, 'bannerUrl', f);
+                              }}
+                              className="hidden"
+                            />
+                          </label>
+                        </div>
+                      </div>
                     </div>
 
                     <label className="block text-[11px] text-[#A1A1AA]">
@@ -694,6 +860,30 @@ export function PlayerRequestsView({ onFeedback }: PlayerRequestsViewProps) {
         onCancel={() => setPendingAction(null)}
         onConfirm={confirmAction}
       />
+
+      {previewScreenshotUrl && (
+        <div
+          className="fixed inset-0 z-50 bg-black/90 flex items-center justify-center p-4"
+          onClick={() => setPreviewScreenshotUrl(null)}
+          role="dialog"
+          aria-modal="true"
+        >
+          <button
+            type="button"
+            onClick={() => setPreviewScreenshotUrl(null)}
+            aria-label="Close screenshot preview"
+            className="fixed top-4 right-4 min-w-[44px] min-h-[44px] rounded-xl bg-zinc-900 border border-zinc-700 flex items-center justify-center text-white cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+          <img
+            src={previewScreenshotUrl}
+            alt="Applicant Free Fire screenshot"
+            onClick={(e) => e.stopPropagation()}
+            className="max-w-full max-h-[88vh] rounded-2xl object-contain border border-zinc-700"
+          />
+        </div>
+      )}
     </div>
   );
 }

@@ -41,28 +41,89 @@ const GROQ_VISION_FALLBACKS = [
   'qwen/qwen3.8-27b',
   'meta-llama/llama-4-scout-17b-16e-instruct',
   'meta-llama/llama-4-maverick-17b-128e-instruct',
-  'llama-3.2-90b-vision-preview',
-  'llama-3.2-11b-vision-preview',
+  'meta-models/muse-spark-open',
 ];
 const UID_REGEX = /^[0-9A-Za-z_-]{5,32}$/;
 
 export class GroqApiError extends Error {
   statusCode: number;
-  constructor(message: string, statusCode = 500) {
+  retryAfterSeconds?: number;
+  constructor(message: string, statusCode = 500, retryAfterSeconds?: number) {
     super(message);
     this.statusCode = statusCode;
+    this.retryAfterSeconds = retryAfterSeconds;
   }
 }
 
-export function parseGroqApiError(status: number, errText: string, modelName: string): GroqApiError {
+export function parseRetryAfterMs(headers?: Headers | null, errText?: string): number | null {
+  if (headers) {
+    const rawHeader = headers.get('retry-after')?.trim();
+    if (rawHeader) {
+      const asSeconds = Number(rawHeader);
+      if (Number.isFinite(asSeconds) && asSeconds >= 0) {
+        return Math.round(asSeconds * 1000);
+      }
+      const asDate = Date.parse(rawHeader);
+      if (!Number.isNaN(asDate)) {
+        return Math.max(0, asDate - Date.now());
+      }
+    }
+  }
+  if (errText) {
+    const minSecMatch = errText.match(/try again in\s+(?:(\d+)m)?(\d+(?:\.\d+)?)s/i);
+    if (minSecMatch) {
+      const mins = minSecMatch[1] ? Number(minSecMatch[1]) : 0;
+      const secs = Number(minSecMatch[2]);
+      if (Number.isFinite(mins) && Number.isFinite(secs)) {
+        return Math.round((mins * 60 + secs) * 1000);
+      }
+    }
+    const msMatch = errText.match(/try again in\s+(\d+(?:\.\d+)?)ms/i);
+    if (msMatch) {
+      const ms = Number(msMatch[1]);
+      if (Number.isFinite(ms)) return Math.round(ms);
+    }
+  }
+  return null;
+}
+
+export function extractJsonFromModelText(rawContent: string): Record<string, unknown> {
+  const trimmed = rawContent.trim();
+  const unfenced = trimmed
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  try {
+    return JSON.parse(unfenced) as Record<string, unknown>;
+  } catch {
+    const firstBrace = unfenced.indexOf('{');
+    const lastBrace = unfenced.lastIndexOf('}');
+    if (firstBrace !== -1 && lastBrace > firstBrace) {
+      return JSON.parse(unfenced.slice(firstBrace, lastBrace + 1)) as Record<string, unknown>;
+    }
+    throw new GroqApiError('Groq AI returned malformed JSON data. Please try again.', 502);
+  }
+}
+
+export function parseGroqApiError(
+  status: number,
+  errText: string,
+  modelName: string,
+  retryAfterMs?: number | null
+): GroqApiError {
   const lower = errText.toLowerCase();
   if (status === 401 || lower.includes('invalid_api_key') || lower.includes('unauthorized')) {
     return new GroqApiError('Groq API key is invalid or unauthorized (401). Check server GROQ_API_KEY.', 401);
   }
   if (status === 429 || lower.includes('rate_limit') || lower.includes('quota') || lower.includes('tokens per minute')) {
+    const retrySec =
+      typeof retryAfterMs === 'number' && retryAfterMs > 0
+        ? Math.max(1, Math.min(300, Math.ceil(retryAfterMs / 1000)))
+        : 15;
     return new GroqApiError(
-      'Groq API rate limit or quota exceeded (429). Please wait a moment and try again.',
-      429
+      `Groq API rate limit or quota exceeded (429). Please wait ~${retrySec} seconds and try again.`,
+      429,
+      retrySec
     );
   }
   if (lower.includes('model_not_found') || lower.includes('model_decommissioned') || status === 404) {
@@ -212,34 +273,19 @@ async function callGroqJson(
   apiKey: string,
   messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>
 ): Promise<Record<string, unknown>> {
-  const chatModel = await resolveVerifiedGroqChatModel(apiKey);
-  const resp = await fetchGroqWithTimeout(
-    'https://api.groq.com/openai/v1/chat/completions',
-    apiKey,
-    {
-      method: 'POST',
-      body: JSON.stringify({
-        model: chatModel,
-        temperature: 0.1,
-        messages,
-        response_format: { type: 'json_object' },
-      }),
-    }
-  );
-
-  if (!resp.ok) {
-    const errText = await resp.text();
-    throw parseGroqApiError(resp.status, errText, chatModel);
-  }
-
-  const data = (await resp.json()) as {
-    choices?: Array<{ message?: { content?: string } }>;
-  };
-  const content = data.choices?.[0]?.message?.content;
-  if (!content) {
-    throw new GroqApiError('Groq AI returned an empty response.', 502);
-  }
-  return JSON.parse(content) as Record<string, unknown>;
+  const chatModels = await resolveVerifiedGroqChatModels(apiKey);
+  const { content } = await callGroqChatCompletionsWithFallback({
+    groqApiKey: apiKey,
+    models: chatModels,
+    perAttemptTimeoutMs: 14000,
+    buildBody: (useJsonFormat) => ({
+      temperature: 0.1,
+      max_tokens: 1200,
+      messages,
+      ...(useJsonFormat ? { response_format: { type: 'json_object' } } : {}),
+    }),
+  });
+  return extractJsonFromModelText(content);
 }
 
 interface LiveOwnerState {
@@ -304,6 +350,8 @@ async function loadLiveOwnerState(bearerToken: string): Promise<LiveOwnerState> 
     totalGlory: typeof data.totalGlory === 'number' ? data.totalGlory : null,
     role: normalizeRole(data.role),
     avatarUrl: sanitizeSafeUrl(data.avatarUrl),
+    bannerUrl: sanitizeSafeUrl(data.bannerUrl),
+    screenshotUrl: sanitizeSafeUrl(data.screenshotUrl),
     characterName: typeof data.characterName === 'string' ? data.characterName : null,
     status: data.status === 'departed' ? 'departed' : 'active',
     verified: Boolean(data.verified),
@@ -331,6 +379,8 @@ async function loadLiveOwnerState(bearerToken: string): Promise<LiveOwnerState> 
         level: typeof data.level === 'number' ? data.level : null,
         totalGlory: typeof data.totalGlory === 'number' ? data.totalGlory : null,
         avatarUrl: sanitizeSafeUrl(data.avatarUrl),
+        bannerUrl: sanitizeSafeUrl(data.bannerUrl),
+        screenshotUrl: sanitizeSafeUrl(data.screenshotUrl),
         reason: typeof data.reason === 'string' ? data.reason : null,
         notes: typeof data.notes === 'string' ? data.notes : null,
         targetRole: data.targetRole ? normalizeRole(data.targetRole) : 'Member',
@@ -2163,6 +2213,29 @@ const MAX_UPLOAD_IMAGE_BYTES = 4 * 1024 * 1024; // 4 MB strict limit
 const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
 
 let cachedGroqModelIds: { ids: string[]; expiresAt: number } | null = null;
+const modelCooldownUntil = new Map<string, number>();
+
+function prioritizeModelsByCooldown(models: string[]): string[] {
+  const now = Date.now();
+  const ready: string[] = [];
+  const cooled: Array<{ id: string; until: number }> = [];
+  for (const id of models) {
+    const until = modelCooldownUntil.get(id) ?? 0;
+    if (until <= now) {
+      modelCooldownUntil.delete(id);
+      ready.push(id);
+    } else {
+      cooled.push({ id, until });
+    }
+  }
+  cooled.sort((a, b) => a.until - b.until);
+  return [...ready, ...cooled.map((c) => c.id)];
+}
+
+function markModelCooldown(modelId: string, retryAfterMs: number | null): void {
+  const duration = Math.min(120000, Math.max(12000, retryAfterMs ?? 25000));
+  modelCooldownUntil.set(modelId, Date.now() + duration);
+}
 
 export async function fetchOfficialGroqModels(groqApiKey: string): Promise<string[]> {
   const now = Date.now();
@@ -2179,7 +2252,7 @@ export async function fetchOfficialGroqModels(groqApiKey: string): Promise<strin
 
   if (!resp.ok) {
     const errText = await resp.text();
-    throw parseGroqApiError(resp.status, errText, 'models-list');
+    throw parseGroqApiError(resp.status, errText, 'models-list', parseRetryAfterMs(resp.headers, errText));
   }
 
   const json = (await resp.json()) as { data?: Array<{ id: string }> };
@@ -2188,36 +2261,185 @@ export async function fetchOfficialGroqModels(groqApiKey: string): Promise<strin
   return ids;
 }
 
-export async function resolveVerifiedGroqChatModel(groqApiKey: string): Promise<string> {
+export async function resolveVerifiedGroqChatModels(groqApiKey: string): Promise<string[]> {
   const models = await fetchOfficialGroqModels(groqApiKey);
+  const matched: string[] = [];
   for (const candidate of GROQ_CHAT_FALLBACKS) {
-    if (models.includes(candidate)) {
-      return candidate;
+    if (models.includes(candidate) && !matched.includes(candidate)) {
+      matched.push(candidate);
     }
   }
-  const anyTextModel = models.find(
-    (id) => !/(whisper|tts|playai|guard|prompt-guard|safeguard|embed)/i.test(id)
-  );
-  if (anyTextModel) {
-    return anyTextModel;
+  for (const id of models) {
+    if (
+      !matched.includes(id) &&
+      !/(whisper|tts|playai|guard|prompt-guard|safeguard|embed|vision|vl|llama-4-scout|llama-4-maverick|qwen3\.8|muse-spark)/i.test(
+        id
+      )
+    ) {
+      matched.push(id);
+    }
   }
-  return GROQ_CHAT_MODEL;
+  return prioritizeModelsByCooldown(matched.length > 0 ? matched : [GROQ_CHAT_MODEL]);
+}
+
+export async function resolveVerifiedGroqChatModel(groqApiKey: string): Promise<string> {
+  const ordered = await resolveVerifiedGroqChatModels(groqApiKey);
+  return ordered[0] || GROQ_CHAT_MODEL;
+}
+
+export async function resolveVerifiedGroqVisionModels(groqApiKey: string): Promise<string[]> {
+  const models = await fetchOfficialGroqModels(groqApiKey);
+  const matched: string[] = [];
+  for (const candidate of GROQ_VISION_FALLBACKS) {
+    if (models.includes(candidate) && !matched.includes(candidate)) {
+      matched.push(candidate);
+    }
+  }
+  for (const id of models) {
+    if (
+      !matched.includes(id) &&
+      /(qwen3\.8|llama-4-scout|llama-4-maverick|muse-spark|vision|vl)/i.test(id) &&
+      !/(guard|safeguard)/i.test(id)
+    ) {
+      matched.push(id);
+    }
+  }
+  if (matched.length === 0) {
+    throw new GroqApiError(
+      `No compatible Groq Vision model is listed in your active Groq models (${models.slice(0, 8).join(', ')}).`,
+      502
+    );
+  }
+  return prioritizeModelsByCooldown(matched);
 }
 
 export async function resolveVerifiedGroqVisionModel(groqApiKey: string): Promise<string> {
-  const models = await fetchOfficialGroqModels(groqApiKey);
-  for (const candidate of GROQ_VISION_FALLBACKS) {
-    if (models.includes(candidate)) {
-      return candidate;
+  const ordered = await resolveVerifiedGroqVisionModels(groqApiKey);
+  return ordered[0];
+}
+
+export async function callGroqChatCompletionsWithFallback(params: {
+  groqApiKey: string;
+  models: string[];
+  buildBody: (useJsonFormat: boolean) => Record<string, unknown>;
+  perAttemptTimeoutMs?: number;
+}): Promise<{ content: string; modelUsed: string }> {
+  const { groqApiKey, models, buildBody, perAttemptTimeoutMs = 15000 } = params;
+  const candidateList = models.slice(0, 5);
+  let lastError: GroqApiError | null = null;
+  let smallestRetryAfterMs: number | null = null;
+  let allRateLimited = candidateList.length > 0;
+
+  const invokeModel = async (
+    model: string,
+    useJsonFormat: boolean
+  ): Promise<{ ok: true; content: string } | { ok: false; err: GroqApiError; retryMs: number | null; status: number }> => {
+    const resp = await fetchGroqWithTimeout(
+      'https://api.groq.com/openai/v1/chat/completions',
+      groqApiKey,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          ...buildBody(useJsonFormat),
+          model,
+        }),
+      },
+      perAttemptTimeoutMs
+    );
+
+    if (!resp.ok) {
+      const errText = await resp.text();
+      if (
+        useJsonFormat &&
+        resp.status === 400 &&
+        /(response_format|json_object|json mode|not support)/i.test(errText)
+      ) {
+        return invokeModel(model, false);
+      }
+      const retryMs = parseRetryAfterMs(resp.headers, errText);
+      return {
+        ok: false,
+        err: parseGroqApiError(resp.status, errText, model, retryMs),
+        retryMs,
+        status: resp.status,
+      };
+    }
+
+    const data = (await resp.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+    };
+    const content = data.choices?.[0]?.message?.content;
+    if (!content) {
+      return {
+        ok: false,
+        err: new GroqApiError(`Groq model "${model}" returned an empty response.`, 502),
+        retryMs: null,
+        status: 502,
+      };
+    }
+    return { ok: true, content };
+  };
+
+  for (const model of candidateList) {
+    let outcome:
+      | { ok: true; content: string }
+      | { ok: false; err: GroqApiError; retryMs: number | null; status: number };
+    try {
+      outcome = await invokeModel(model, true);
+    } catch (networkOrTimeoutErr) {
+      allRateLimited = false;
+      lastError =
+        networkOrTimeoutErr instanceof GroqApiError
+          ? networkOrTimeoutErr
+          : new GroqApiError(
+              networkOrTimeoutErr instanceof Error
+                ? networkOrTimeoutErr.message
+                : 'Groq request failed.',
+              502
+            );
+      continue;
+    }
+
+    if (outcome.ok) {
+      modelCooldownUntil.delete(model);
+      return { content: outcome.content, modelUsed: model };
+    }
+
+    if (outcome.err.statusCode === 401) {
+      throw outcome.err;
+    }
+
+    lastError = outcome.err;
+    if (outcome.status === 429 || outcome.err.statusCode === 429) {
+      markModelCooldown(model, outcome.retryMs);
+      if (
+        typeof outcome.retryMs === 'number' &&
+        (smallestRetryAfterMs === null || outcome.retryMs < smallestRetryAfterMs)
+      ) {
+        smallestRetryAfterMs = outcome.retryMs;
+      }
+    } else {
+      allRateLimited = false;
+      if (outcome.status === 404 || outcome.status >= 500) {
+        markModelCooldown(model, 45000);
+      }
     }
   }
-  const altVision = models.find((id) => /(vl|vision|llama-4-scout|llama-4-maverick)/i.test(id));
-  if (altVision) {
-    return altVision;
+
+  // If every active model returned 429 with a short burst wait (<= 4.5s), wait once and retry cleanly
+  if (allRateLimited && smallestRetryAfterMs !== null && smallestRetryAfterMs <= 4500 && candidateList[0]) {
+    await new Promise((resolve) => setTimeout(resolve, Math.min(4800, smallestRetryAfterMs! + 300)));
+    const retryOutcome = await invokeModel(candidateList[0], true);
+    if (retryOutcome.ok) {
+      modelCooldownUntil.delete(candidateList[0]);
+      return { content: retryOutcome.content, modelUsed: candidateList[0] };
+    }
+    lastError = retryOutcome.err;
   }
-  throw new GroqApiError(
-    `No compatible Groq Vision model is listed in your active Groq models (${models.slice(0, 8).join(', ')}).`,
-    502
+
+  throw (
+    lastError ||
+    new GroqApiError('Groq API rate limit or quota exceeded (429). Please wait a moment and try again.', 429, 15)
   );
 }
 
@@ -2327,69 +2549,53 @@ export async function planOwnerImageCommand(params: {
   } = params;
 
   const validatedImg = validateUploadedImagePayload(imageBase64, mimeType);
-  const visionModel = await resolveVerifiedGroqVisionModel(groqApiKey);
+  const visionModels = await resolveVerifiedGroqVisionModels(groqApiKey);
 
   const userQuestion =
     prompt.trim() ||
     'Analyze this image thoroughly. Describe ONLY what is clearly visible first, then share any helpful observations or suggestions.';
 
   // Privacy: Send ONLY the uploaded image and owner question to Groq Vision — NO private Firestore data.
-  const visionResp = await fetchGroqWithTimeout(
-    'https://api.groq.com/openai/v1/chat/completions',
+  const { content, modelUsed: visionModel } = await callGroqChatCompletionsWithFallback({
     groqApiKey,
-    {
-      method: 'POST',
-      body: JSON.stringify({
-        model: visionModel,
-        temperature: 0.1,
-        messages: [
-          {
-            role: 'system',
-            content:
-              'You are Groq Vision AI assisting the owner of PRIME FLICK (Free Fire MAX guild website).\n' +
-              'Strict honesty & clarity rules:\n' +
-              '1. Clearly separate VISIBLE INFORMATION from OBSERVATIONS / SUGGESTIONS.\n' +
-              '2. NEVER invent, guess, or hallucinate unreadable text, UIDs, IGNs, levels, or errors. If any text or detail is blurry, cropped, or unclear, explicitly write "Unclear / Not clearly visible".\n' +
-              '3. Return STRICT JSON with exact keys:\n' +
-              '- "visibleDetails": string (bullet list of exact clearly visible text, numbers, Free Fire profile IGN/UID/level, UI elements, colors, or error messages)\n' +
-              '- "observationsAndSuggestions": string (answers to the owner question, logo feedback, website fixes, or troubleshooting clearly framed as analysis/suggestions)\n' +
-              '- "detectedProfile": { "ign": string|null, "uid": string|null, "level": number|null } | null (only for Free Fire player profile screenshots when applicable)\n' +
-              '- "wantsAction": boolean (true ONLY if the owner explicitly asks to edit/publish/accept/reject/add/remove/update something in PRIME FLICK using this image; false for pure image analysis or feedback questions)\n' +
-              '- "actionInstruction": string|null (concise English command describing the requested website/guild/player change if wantsAction is true, using only extracted visible values)',
-          },
-          {
-            role: 'user',
-            content: [
-              { type: 'text', text: userQuestion },
-              {
-                type: 'image_url',
-                image_url: {
-                  url: `data:${validatedImg.mimeType};base64,${validatedImg.cleanBase64}`,
-                },
+    models: visionModels,
+    perAttemptTimeoutMs: 16000,
+    buildBody: (useJsonFormat) => ({
+      temperature: 0.1,
+      max_tokens: 900,
+      messages: [
+        {
+          role: 'system',
+          content:
+            'You are Groq Vision AI assisting the owner of PRIME FLICK (Free Fire MAX guild website).\n' +
+            'Strict honesty & clarity rules:\n' +
+            '1. Clearly separate VISIBLE INFORMATION from OBSERVATIONS / SUGGESTIONS.\n' +
+            '2. NEVER invent, guess, or hallucinate unreadable text, UIDs, IGNs, levels, or errors. If any text or detail is blurry, cropped, or unclear, explicitly write "Unclear / Not clearly visible".\n' +
+            '3. Return STRICT JSON with exact keys:\n' +
+            '- "visibleDetails": string (bullet list of exact clearly visible text, numbers, Free Fire profile IGN/UID/level, UI elements, colors, or error messages)\n' +
+            '- "observationsAndSuggestions": string (answers to the owner question, logo feedback, website fixes, or troubleshooting clearly framed as analysis/suggestions)\n' +
+            '- "detectedProfile": { "ign": string|null, "uid": string|null, "level": number|null } | null (only for Free Fire player profile screenshots when applicable)\n' +
+            '- "wantsAction": boolean (true ONLY if the owner explicitly asks to edit/publish/accept/reject/add/remove/update something in PRIME FLICK using this image; false for pure image analysis or feedback questions)\n' +
+            '- "actionInstruction": string|null (concise English command describing the requested website/guild/player change if wantsAction is true, using only extracted visible values)',
+        },
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: userQuestion },
+            {
+              type: 'image_url',
+              image_url: {
+                url: `data:${validatedImg.mimeType};base64,${validatedImg.cleanBase64}`,
               },
-            ],
-          },
-        ],
-        response_format: { type: 'json_object' },
-      }),
-    },
-    22000
-  );
+            },
+          ],
+        },
+      ],
+      ...(useJsonFormat ? { response_format: { type: 'json_object' } } : {}),
+    }),
+  });
 
-  if (!visionResp.ok) {
-    const errText = await visionResp.text();
-    throw parseGroqApiError(visionResp.status, errText, visionModel);
-  }
-
-  const rawJson = (await visionResp.json()) as {
-    choices?: Array<{ message?: { content?: string } }>;
-  };
-  const content = rawJson.choices?.[0]?.message?.content;
-  if (!content) {
-    throw new Error('Groq Vision returned an empty response.');
-  }
-
-  const parsed = JSON.parse(content) as Record<string, unknown>;
+  const parsed = extractJsonFromModelText(content);
   const visibleDetails =
     typeof parsed.visibleDetails === 'string' && parsed.visibleDetails.trim()
       ? parsed.visibleDetails.trim()

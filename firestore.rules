@@ -79,10 +79,37 @@ service cloud.firestore {
       return url is string && url.size() <= 500000 && url.matches('^(https://|data:image/|/src/assets/|/logos/).*');
     }
 
+    function isValidFreeFireOtherDetails(od) {
+      return od is map
+        && od.keys().hasOnly(['guildName', 'likes', 'rank', 'signature', 'extraInfo'])
+        && (!('guildName' in od) || od.guildName == null || (od.guildName is string && od.guildName.size() <= 64))
+        && (!('likes' in od) || od.likes == null || ((od.likes is int || od.likes is float) && od.likes >= 0))
+        && (!('rank' in od) || od.rank == null || (od.rank is string && od.rank.size() <= 64))
+        && (!('signature' in od) || od.signature == null || (od.signature is string && od.signature.size() <= 160))
+        && (!('extraInfo' in od) || od.extraInfo == null || (od.extraInfo is string && od.extraInfo.size() <= 180));
+    }
+
+    function isValidUserFreeFireProfile(ff) {
+      return ff is map
+        && ff.keys().hasAll(['uid', 'ign', 'verificationStatus', 'onboardingCompleted', 'extractedAt'])
+        && ff.keys().hasOnly(['uid', 'ign', 'level', 'avatarUrl', 'bannerUrl', 'screenshotUrl', 'otherDetails', 'verificationStatus', 'onboardingCompleted', 'modelUsed', 'extractedAt'])
+        && ff.uid is string && ff.uid.size() >= 5 && ff.uid.size() <= 32
+        && ff.ign is string && ff.ign.size() >= 1 && ff.ign.size() <= 64
+        && (!('level' in ff) || ff.level == null || ((ff.level is int || ff.level is float) && ff.level >= 1 && ff.level <= 200))
+        && (!('avatarUrl' in ff) || ff.avatarUrl == null || isSafeMediaUrl(ff.avatarUrl))
+        && (!('bannerUrl' in ff) || ff.bannerUrl == null || isSafeMediaUrl(ff.bannerUrl))
+        && (!('screenshotUrl' in ff) || ff.screenshotUrl == null || isSafeMediaUrl(ff.screenshotUrl))
+        && (!('otherDetails' in ff) || ff.otherDetails == null || isValidFreeFireOtherDetails(ff.otherDetails))
+        && ff.verificationStatus in ['pending_verification', 'verified']
+        && ff.onboardingCompleted is bool
+        && (!('modelUsed' in ff) || ff.modelUsed == null || (ff.modelUsed is string && ff.modelUsed.size() <= 128))
+        && ff.extractedAt is string && ff.extractedAt.size() >= 4 && ff.extractedAt.size() <= 64;
+    }
+
     function isValidUserProfile(data, userUid) {
       return isValidId(userUid)
         && data.keys().hasAll(['uid', 'email', 'staffRole', 'disabled', 'createdAt', 'lastLoginAt', 'updatedAt', 'updatedByUid'])
-        && data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'staffRole', 'customRoleId', 'disabled', 'createdAt', 'lastLoginAt', 'updatedAt', 'updatedByUid'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'staffRole', 'customRoleId', 'disabled', 'freeFireProfile', 'createdAt', 'lastLoginAt', 'updatedAt', 'updatedByUid'])
         && data.uid == userUid
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 128
         && (!('displayName' in data) || data.displayName == null || (data.displayName is string && data.displayName.size() <= 128))
@@ -90,6 +117,7 @@ service cloud.firestore {
         && data.staffRole in ['owner', 'admin', 'moderator', 'staff', 'member']
         && (!('customRoleId' in data) || data.customRoleId == null || (isValidId(data.customRoleId) && data.customRoleId.size() <= 64))
         && data.disabled is bool
+        && (!('freeFireProfile' in data) || data.freeFireProfile == null || isValidUserFreeFireProfile(data.freeFireProfile))
         && data.updatedAt == request.time
         && data.lastLoginAt is timestamp
         && data.updatedByUid == request.auth.uid;
@@ -128,31 +156,11 @@ service cloud.firestore {
         && data.updatedByUid == request.auth.uid;
     }
 
-    function isValidMemberSelfRegistration(data, memberUid) {
-      return isValidId(memberUid)
-        && memberUid.size() >= 5 && memberUid.size() <= 32
-        && data.keys().hasAll(['uid', 'ign', 'level', 'totalGlory', 'role', 'status', 'verified', 'userUid', 'createdAt', 'updatedAt', 'updatedByUid'])
-        && data.keys().hasOnly(['uid', 'ign', 'level', 'totalGlory', 'role', 'avatarUrl', 'characterName', 'status', 'verified', 'userUid', 'createdAt', 'updatedAt', 'updatedByUid'])
-        && data.uid == memberUid
-        && data.userUid == request.auth.uid
-        && data.updatedByUid == request.auth.uid
-        && data.ign is string && data.ign.size() >= 1 && data.ign.size() <= 64
-        && (data.level is int || data.level is float) && data.level >= 1 && data.level <= 200
-        && data.totalGlory == 0
-        && data.role == 'Member'
-        && data.status == 'active'
-        && data.verified == true
-        && data.createdAt == request.time
-        && data.updatedAt == request.time
-        && (!('avatarUrl' in data) || data.avatarUrl == null || isSafeMediaUrl(data.avatarUrl))
-        && (!('characterName' in data) || data.characterName == null || (data.characterName is string && data.characterName.size() <= 64));
-    }
-
     function isValidMemberOwnerWrite(data, memberUid) {
       return isValidId(memberUid)
         && memberUid.size() >= 5 && memberUid.size() <= 32
         && data.keys().hasAll(['uid', 'ign', 'role', 'status', 'verified', 'updatedAt', 'updatedByUid'])
-        && data.keys().hasOnly(['uid', 'ign', 'level', 'totalGlory', 'role', 'avatarUrl', 'characterName', 'status', 'verified', 'userUid', 'createdAt', 'updatedAt', 'updatedByUid'])
+        && data.keys().hasOnly(['uid', 'ign', 'level', 'totalGlory', 'role', 'avatarUrl', 'bannerUrl', 'screenshotUrl', 'characterName', 'status', 'verified', 'userUid', 'createdAt', 'updatedAt', 'updatedByUid'])
         && data.uid == memberUid
         && data.ign is string && data.ign.size() >= 1 && data.ign.size() <= 64
         && data.role in ['Leader', 'Acting Leader', 'Officer', 'Elder', 'Member']
@@ -163,6 +171,8 @@ service cloud.firestore {
         && (!('level' in data) || data.level == null || data.level is int || data.level is float)
         && (!('totalGlory' in data) || data.totalGlory == null || data.totalGlory is int || data.totalGlory is float)
         && (!('avatarUrl' in data) || data.avatarUrl == null || isSafeMediaUrl(data.avatarUrl))
+        && (!('bannerUrl' in data) || data.bannerUrl == null || isSafeMediaUrl(data.bannerUrl))
+        && (!('screenshotUrl' in data) || data.screenshotUrl == null || isSafeMediaUrl(data.screenshotUrl))
         && (!('userUid' in data) || data.userUid == null || (data.userUid is string && data.userUid.size() <= 128))
         && (!('characterName' in data) || data.characterName == null || (data.characterName is string && data.characterName.size() <= 64));
     }
@@ -170,7 +180,7 @@ service cloud.firestore {
     function isValidMemberRequestCreate(data, reqId) {
       return isValidId(reqId)
         && data.keys().hasAll(['id', 'userUid', 'uid', 'ign', 'status', 'createdAt'])
-        && data.keys().hasOnly(['id', 'userUid', 'userEmail', 'uid', 'ign', 'level', 'totalGlory', 'avatarUrl', 'reason', 'notes', 'targetRole', 'status', 'seen', 'history', 'createdAt', 'updatedAt', 'updatedByUid'])
+        && data.keys().hasOnly(['id', 'userUid', 'userEmail', 'uid', 'ign', 'level', 'totalGlory', 'avatarUrl', 'bannerUrl', 'screenshotUrl', 'verificationMethod', 'reason', 'notes', 'targetRole', 'status', 'seen', 'history', 'createdAt', 'updatedAt', 'updatedByUid'])
         && data.id == reqId
         && data.userUid == request.auth.uid
         && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 32
@@ -181,6 +191,9 @@ service cloud.firestore {
         && (!('seen' in data) || data.seen == false)
         && (!('level' in data) || data.level == null || data.level is int || data.level is float)
         && (!('avatarUrl' in data) || data.avatarUrl == null || isSafeMediaUrl(data.avatarUrl))
+        && (!('bannerUrl' in data) || data.bannerUrl == null || isSafeMediaUrl(data.bannerUrl))
+        && (!('screenshotUrl' in data) || data.screenshotUrl == null || isSafeMediaUrl(data.screenshotUrl))
+        && (!('verificationMethod' in data) || data.verificationMethod == null || data.verificationMethod in ['manual_screenshot', 'ai_screenshot'])
         && (!('reason' in data) || data.reason == null || (data.reason is string && data.reason.size() <= 200))
         && (!('notes' in data) || data.notes == null || (data.notes is string && data.notes.size() <= 500))
         && (!('targetRole' in data) || data.targetRole == null || data.targetRole in ['Leader', 'Acting Leader', 'Officer', 'Elder', 'Member'])
@@ -192,7 +205,7 @@ service cloud.firestore {
     function isValidMemberRequestUpdate(data, reqId) {
       return isValidId(reqId)
         && data.keys().hasAll(['id', 'userUid', 'uid', 'ign', 'status', 'createdAt'])
-        && data.keys().hasOnly(['id', 'userUid', 'userEmail', 'uid', 'ign', 'level', 'totalGlory', 'avatarUrl', 'reason', 'notes', 'targetRole', 'status', 'seen', 'seenAt', 'seenByUid', 'decidedAt', 'decidedByUid', 'history', 'createdAt', 'updatedAt', 'updatedByUid'])
+        && data.keys().hasOnly(['id', 'userUid', 'userEmail', 'uid', 'ign', 'level', 'totalGlory', 'avatarUrl', 'bannerUrl', 'screenshotUrl', 'verificationMethod', 'reason', 'notes', 'targetRole', 'status', 'seen', 'seenAt', 'seenByUid', 'decidedAt', 'decidedByUid', 'history', 'createdAt', 'updatedAt', 'updatedByUid'])
         && data.id == reqId
         && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 32
         && data.ign is string && data.ign.size() >= 1 && data.ign.size() <= 64
@@ -204,6 +217,9 @@ service cloud.firestore {
         && (!('updatedAt' in data) || data.updatedAt == request.time)
         && (!('level' in data) || data.level == null || data.level is int || data.level is float)
         && (!('avatarUrl' in data) || data.avatarUrl == null || isSafeMediaUrl(data.avatarUrl))
+        && (!('bannerUrl' in data) || data.bannerUrl == null || isSafeMediaUrl(data.bannerUrl))
+        && (!('screenshotUrl' in data) || data.screenshotUrl == null || isSafeMediaUrl(data.screenshotUrl))
+        && (!('verificationMethod' in data) || data.verificationMethod == null || data.verificationMethod in ['manual_screenshot', 'ai_screenshot'])
         && (!('reason' in data) || data.reason == null || (data.reason is string && data.reason.size() <= 200))
         && (!('notes' in data) || data.notes == null || (data.notes is string && data.notes.size() <= 500))
         && (!('targetRole' in data) || data.targetRole == null || data.targetRole in ['Leader', 'Acting Leader', 'Officer', 'Elder', 'Member'])
@@ -253,8 +269,9 @@ service cloud.firestore {
 
     match /guild_members/{uid} {
       allow read: if true;
-      allow create: if ((hasPermission('managePlayers') || hasPermission('decideApplications') || hasPermission('manageLeaderboard')) && isValidMemberOwnerWrite(incoming(), uid) && incoming().createdAt == request.time)
-        || (isVerifiedUser() && isValidMemberSelfRegistration(incoming(), uid));
+      allow create: if (hasPermission('managePlayers') || hasPermission('decideApplications') || hasPermission('manageLeaderboard'))
+        && isValidMemberOwnerWrite(incoming(), uid)
+        && incoming().createdAt == request.time;
       allow update: if isValidMemberOwnerWrite(incoming(), uid)
         && incoming().uid == existing().uid
         && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
@@ -280,7 +297,7 @@ service cloud.firestore {
           || (hasPermission('reviewApplications')
               && existing().status in ['pending', 'under_review']
               && incoming().status in ['pending', 'under_review']
-              && incoming().diff(existing()).affectedKeys().hasOnly(['uid', 'ign', 'level', 'targetRole', 'notes', 'status', 'seen', 'seenAt', 'seenByUid', 'history', 'updatedAt', 'updatedByUid']))
+              && incoming().diff(existing()).affectedKeys().hasOnly(['uid', 'ign', 'level', 'avatarUrl', 'bannerUrl', 'targetRole', 'notes', 'status', 'seen', 'seenAt', 'seenByUid', 'history', 'updatedAt', 'updatedByUid']))
           || (existing().userUid == request.auth.uid
               && existing().status in ['pending', 'under_review']
               && incoming().status == 'cancelled'
@@ -297,6 +314,7 @@ service cloud.firestore {
       allow create: if isVerifiedUser()
         && isValidUserProfile(incoming(), userUid)
         && incoming().createdAt == request.time
+        && (!('freeFireProfile' in incoming()) || incoming().freeFireProfile == null || incoming().freeFireProfile.verificationStatus == 'pending_verification')
         && (
           (isOwner() && (incoming().staffRole != 'owner' || userUid == request.auth.uid))
           || (userUid == request.auth.uid
@@ -320,7 +338,8 @@ service cloud.firestore {
               && incoming().staffRole == existing().staffRole
               && ((!('customRoleId' in incoming()) && !('customRoleId' in existing())) || incoming().customRoleId == existing().customRoleId)
               && incoming().disabled == existing().disabled
-              && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'photoURL', 'lastLoginAt', 'updatedAt', 'updatedByUid']))
+              && (!('freeFireProfile' in incoming()) || incoming().freeFireProfile == null || incoming().freeFireProfile.verificationStatus == 'pending_verification')
+              && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'photoURL', 'freeFireProfile', 'lastLoginAt', 'updatedAt', 'updatedByUid']))
         );
       allow delete: if isOwner() && isValidId(userUid) && userUid != request.auth.uid;
     }

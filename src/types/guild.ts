@@ -38,6 +38,35 @@ export interface RbacRoleDefinition {
   updatedByUid?: string;
 }
 
+export interface ProfileBoundingBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface FreeFireProfileOtherDetails {
+  guildName?: string | null;
+  likes?: number | null;
+  rank?: string | null;
+  signature?: string | null;
+  extraInfo?: string | null;
+}
+
+export interface UserFreeFireProfile {
+  uid: string;
+  ign: string;
+  level: number | null;
+  avatarUrl: string | null;
+  bannerUrl: string | null;
+  screenshotUrl: string | null;
+  otherDetails?: FreeFireProfileOtherDetails | null;
+  verificationStatus: 'pending_verification' | 'verified';
+  onboardingCompleted: boolean;
+  modelUsed: string | null;
+  extractedAt: string;
+}
+
 export interface AppUserProfile {
   uid: string;
   email: string;
@@ -46,6 +75,7 @@ export interface AppUserProfile {
   staffRole: StaffRole;
   customRoleId: string | null;
   disabled: boolean;
+  freeFireProfile?: UserFreeFireProfile | null;
   createdAt?: unknown;
   lastLoginAt?: unknown;
   updatedAt?: unknown;
@@ -85,6 +115,8 @@ export interface GuildMember {
   totalGlory: number | null;
   role: GuildRole;
   avatarUrl: string | null;
+  bannerUrl?: string | null;
+  screenshotUrl?: string | null;
   characterName: string | null;
   status: 'active' | 'departed';
   verified: boolean;
@@ -102,6 +134,9 @@ export interface GuildMemberRequest {
   level: number | null;
   totalGlory: number | null;
   avatarUrl: string | null;
+  bannerUrl?: string | null;
+  screenshotUrl?: string | null;
+  verificationMethod?: 'manual_screenshot' | 'ai_screenshot' | null;
   reason?: string | null;
   notes?: string | null;
   targetRole?: GuildRole | null;
@@ -290,7 +325,17 @@ export interface ProfileAnalysisResult {
   ign: string | null;
   uid: string | null;
   level: number | null;
-  avatarBox: { x: number; y: number; width: number; height: number } | null;
+  avatarBox: ProfileBoundingBox | null;
+  bannerBox: ProfileBoundingBox | null;
+  croppedAvatarDataUrl?: string | null;
+  croppedBannerDataUrl?: string | null;
+  avatarWidth?: number | null;
+  avatarHeight?: number | null;
+  bannerWidth?: number | null;
+  bannerHeight?: number | null;
+  otherDetails: FreeFireProfileOtherDetails | null;
+  isFreeFireProfile: boolean;
+  clarityReason: string | null;
   certain: boolean;
   analysisProof: string;
   issuedAt: number;

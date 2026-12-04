@@ -4,7 +4,6 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
-  Bot,
   CheckCircle2,
   ImagePlus,
   Loader2,
@@ -13,11 +12,11 @@ import {
   Minimize2,
   Send,
   ShieldCheck,
-  Sparkles,
   User,
   X,
 } from 'lucide-react';
 import { useGuild } from '../../context/GuildContext';
+import { resolvePublicAssetUrl } from '../../lib/apiConfig';
 import {
   appendOwnerChatRecord,
   executeOwnerAiProposal,
@@ -25,6 +24,51 @@ import {
   type OwnerChatImageAttachment,
 } from '../../lib/guildService';
 import type { OwnerAiExecuteResponse, OwnerAiProposal } from '../../types/guild';
+import { PrimeFlickEmblem } from '../PrimeFlickLogo';
+
+function GroqAssistantAvatar({
+  size = 32,
+  avatarUrl,
+  logoUrl,
+  highlight = false,
+}: {
+  size?: number;
+  avatarUrl?: string | null;
+  logoUrl?: string | null;
+  highlight?: boolean;
+}) {
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [avatarUrl]);
+
+  if (avatarUrl && !failed) {
+    return (
+      <img
+        src={avatarUrl}
+        alt="PRIME FLICK AI Profile Avatar"
+        referrerPolicy="no-referrer"
+        onError={() => setFailed(true)}
+        style={{ width: size, height: size }}
+        className={`rounded-xl object-cover shrink-0 bg-[#171717] border ${
+          highlight ? 'border-[#DC143C]/60' : 'border-[#3A3A3A]'
+        }`}
+      />
+    );
+  }
+
+  return (
+    <div
+      style={{ width: size, height: size }}
+      className={`rounded-xl bg-[#303030] border flex items-center justify-center shrink-0 p-1 ${
+        highlight ? 'border-[#DC143C]/50' : 'border-[#3A3A3A]'
+      }`}
+    >
+      <PrimeFlickEmblem size={Math.max(18, size - 8)} customUrl={logoUrl || null} />
+    </div>
+  );
+}
 
 const QUICK_COMMANDS = [
   'Show me all pending player requests',
@@ -124,7 +168,10 @@ function formatBytes(bytes: number): string {
 }
 
 export function OwnerChatView() {
-  const { ownerChatMessages } = useGuild();
+  const { ownerChatMessages, verifiedMember, userProfile, siteConfig } = useGuild();
+  const rawAvatar = verifiedMember?.avatarUrl || userProfile?.freeFireProfile?.avatarUrl || null;
+  const groqAvatarUrl = rawAvatar ? resolvePublicAssetUrl(rawAvatar) : null;
+  const fallbackLogoUrl = siteConfig.branding.logoUrl || null;
   const [prompt, setPrompt] = useState('');
   const [stagedImage, setStagedImage] = useState<StagedImage | null>(null);
   const [sending, setSending] = useState(false);
@@ -321,9 +368,12 @@ export function OwnerChatView() {
               <span>Back</span>
             </button>
           )}
-          <div className="w-8 h-8 rounded-xl bg-[#DC143C]/20 border border-[#DC143C]/35 flex items-center justify-center text-[#DC143C] shrink-0">
-            <Sparkles className="w-4 h-4" />
-          </div>
+          <GroqAssistantAvatar
+            size={32}
+            avatarUrl={groqAvatarUrl}
+            logoUrl={fallbackLogoUrl}
+            highlight
+          />
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <h3 className="text-sm font-bold text-white truncate">Chat with AI</h3>
@@ -382,8 +432,13 @@ export function OwnerChatView() {
         <div className={fullscreen ? 'max-w-3xl mx-auto space-y-4' : 'space-y-4'}>
           {ownerChatMessages.length === 0 && !sending && !pendingProposal && (
             <div className="py-8 text-center space-y-5">
-              <div className="w-12 h-12 mx-auto rounded-2xl bg-[#303030] border border-[#3A3A3A] flex items-center justify-center text-[#DC143C]">
-                <Bot className="w-6 h-6" />
+              <div className="flex justify-center">
+                <GroqAssistantAvatar
+                  size={48}
+                  avatarUrl={groqAvatarUrl}
+                  logoUrl={fallbackLogoUrl}
+                  highlight
+                />
               </div>
               <div className="space-y-1.5 max-w-md mx-auto">
                 <h4 className="text-base font-bold text-white">PRIME FLICK AI Command & Vision Center</h4>
@@ -415,15 +470,17 @@ export function OwnerChatView() {
                 key={msg.id}
                 className={`flex items-start gap-3 ${isUser ? 'flex-row-reverse' : 'flex-row'}`}
               >
-                <div
-                  className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 border ${
-                    isUser
-                      ? 'bg-[#DC143C] border-[#DC143C] text-white'
-                      : 'bg-[#303030] border-[#3A3A3A] text-[#DC143C]'
-                  }`}
-                >
-                  {isUser ? <User className="w-4 h-4" /> : <Bot className="w-4 h-4" />}
-                </div>
+                {isUser ? (
+                  <div className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0 border bg-[#DC143C] border-[#DC143C] text-white">
+                    <User className="w-4 h-4" />
+                  </div>
+                ) : (
+                  <GroqAssistantAvatar
+                    size={32}
+                    avatarUrl={groqAvatarUrl}
+                    logoUrl={fallbackLogoUrl}
+                  />
+                )}
                 <div
                   className={`max-w-[85%] rounded-2xl px-4 py-3 text-xs sm:text-sm leading-relaxed whitespace-pre-wrap space-y-2.5 ${
                     isUser
@@ -447,9 +504,12 @@ export function OwnerChatView() {
           {/* Pending Action Preview & Confirmation Card */}
           {pendingProposal && (
             <div className="flex items-start gap-3">
-              <div className="w-8 h-8 rounded-xl bg-[#303030] border border-[#DC143C]/50 flex items-center justify-center text-[#DC143C] shrink-0">
-                <Bot className="w-4 h-4" />
-              </div>
+              <GroqAssistantAvatar
+                size={32}
+                avatarUrl={groqAvatarUrl}
+                logoUrl={fallbackLogoUrl}
+                highlight
+              />
               <div className="flex-1 rounded-2xl bg-[#171717] border border-[#DC143C]/60 p-4 sm:p-5 space-y-4 shadow-xl">
                 <div className="space-y-1">
                   <div className="flex flex-wrap items-center justify-between gap-2">
