@@ -168,10 +168,11 @@ async function startServer() {
   const isAllowedCorsOrigin = (origin: string, req: Request): boolean => {
     const cleanOrigin = origin.trim().replace(/\/+$/, '');
     const staticAllowed = new Set<string>([
-      'https://ais-pre-ta5pvrtyhv27cyjabj7mjg-402179108700.asia-northeast1.run.app',
+      'https://prime-flick.ethiodeploy.app',
+      'https://flickb713-debug.github.io',
       'https://prime-flick-47b80.web.app',
       'https://prime-flick-47b80.firebaseapp.com',
-      'https://flickb713-debug.github.io',
+      'https://ais-pre-ta5pvrtyhv27cyjabj7mjg-402179108700.asia-northeast1.run.app',
     ]);
     const configuredAppUrl = process.env.APP_URL?.trim().replace(/\/+$/, '');
     if (configuredAppUrl) {
