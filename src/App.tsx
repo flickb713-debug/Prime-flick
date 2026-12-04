@@ -16,13 +16,16 @@ import { AdminPage } from './components/AdminPage';
 import { CrimsonParticlesCanvas } from './components/CrimsonParticlesCanvas';
 import { DiscordComingSoonModal } from './components/DiscordComingSoonModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { GroupChatPage } from './components/GroupChatPage';
 import { GuildMemberOnboardingModal } from './components/GuildMemberOnboardingModal';
 import { HomePage } from './components/HomePage';
 import { LeaderboardPage } from './components/LeaderboardPage';
+import { MyReportsPage } from './components/MyReportsPage';
 import { PendingVerificationScreen } from './components/PendingVerificationScreen';
 import { PlayerIdSetupScreen } from './components/PlayerIdSetupScreen';
 import { PlayerPage } from './components/PlayerPage';
 import { PrimeFlickEmblem, PrimeFlickWideLogo } from './components/PrimeFlickLogo';
+import { ReportCenterPage } from './components/ReportCenterPage';
 import { Sidebar } from './components/Sidebar';
 import { SignOutConfirmModal } from './components/SignOutConfirmModal';
 import { SiteFooter } from './components/SiteFooter';
@@ -409,6 +412,19 @@ function PrimeFlickShell() {
                           role="menuitem"
                           onClick={() => {
                             setProfileMenuOpen(false);
+                            setActivePage('my_reports');
+                          }}
+                          className="w-full min-h-[44px] px-3 rounded-xl hover:bg-[#23232A] text-left text-xs font-medium text-zinc-200 hover:text-white flex items-center gap-2.5 cursor-pointer transition-colors"
+                        >
+                          <ShieldAlert className="w-4 h-4 text-[#DC143C] shrink-0" />
+                          <span>My Reports &amp; Feedback</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setProfileMenuOpen(false);
                             requestSignOut();
                           }}
                           className="w-full min-h-[44px] px-3 rounded-xl hover:bg-[#DC143C]/15 text-left text-xs font-medium text-red-300 hover:text-red-200 flex items-center gap-2.5 cursor-pointer transition-colors"
@@ -480,6 +496,9 @@ function PrimeFlickShell() {
               {activePage === 'home' && <HomePage />}
               {activePage === 'player' && <PlayerPage />}
               {activePage === 'leaderboard' && <LeaderboardPage />}
+              {activePage === 'chat' && <GroupChatPage />}
+              {activePage === 'report' && <ReportCenterPage />}
+              {activePage === 'my_reports' && <MyReportsPage />}
               {activePage === 'about' && <AboutPage />}
               {activePage === 'admin' && <AdminPage />}
             </div>

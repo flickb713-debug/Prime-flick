@@ -10,9 +10,12 @@ export interface PreparedScreenshot {
   fileName: string;
 }
 
-function loadHtmlImage(src: string): Promise<HTMLImageElement> {
+export function loadHtmlImage(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
+    if (!src.startsWith('data:') && !src.startsWith('blob:')) {
+      img.crossOrigin = 'anonymous';
+    }
     img.onload = () => resolve(img);
     img.onerror = () => reject(new Error('Unsupported or corrupted screenshot image.'));
     img.src = src;
@@ -116,6 +119,7 @@ export async function cropBoxFromScreenshot(
     maxH: number;
     square?: boolean;
     maxChars?: number;
+    minPx?: number;
   }
 ): Promise<string | null> {
   if (!box || !screenshotDataUrl) return null;
@@ -140,7 +144,11 @@ export async function cropBoxFromScreenshot(
     const rawSh = Math.max(1, Math.round((box.height / 100) * imgH));
     const boundedSw = Math.min(rawSw, imgW - rawSx);
     const boundedSh = Math.min(rawSh, imgH - rawSy);
-    if (boundedSw < 18 || boundedSh < 18) return null;
+    const minPx =
+      typeof options.minPx === 'number' && Number.isFinite(options.minPx)
+        ? Math.max(2, options.minPx)
+        : 12;
+    if (boundedSw < minPx || boundedSh < minPx) return null;
 
     const areaRatio = (box.width * box.height) / 10000;
     const pxAspect = boundedSw / boundedSh;
@@ -153,7 +161,7 @@ export async function cropBoxFromScreenshot(
     let outH: number;
 
     if (options.square) {
-      const side = Math.max(8, Math.min(boundedSw, boundedSh, imgW, imgH));
+      const side = Math.max(minPx, Math.min(boundedSw, boundedSh, imgW, imgH));
       const centerX = Math.max(side / 2, Math.min(imgW - side / 2, rawSx + boundedSw / 2));
       const centerY = Math.max(side / 2, Math.min(imgH - side / 2, rawSy + boundedSh / 2));
       srcX = Math.max(0, Math.min(imgW - side, Math.round(centerX - side / 2)));

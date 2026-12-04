@@ -123,6 +123,16 @@
           "type": "string",
           "maxLength": 500000
         },
+        "avatarCropMeta": {
+          "type": "object",
+          "properties": {
+            "x": { "type": "number" },
+            "y": { "type": "number" },
+            "width": { "type": "number" },
+            "height": { "type": "number" },
+            "zoom": { "type": "number" }
+          }
+        },
         "bannerUrl": {
           "type": "string",
           "maxLength": 500000
@@ -171,6 +181,16 @@
         "level": { "type": "number" },
         "totalGlory": { "type": "number" },
         "avatarUrl": { "type": "string", "maxLength": 500000 },
+        "avatarCropMeta": {
+          "type": "object",
+          "properties": {
+            "x": { "type": "number" },
+            "y": { "type": "number" },
+            "width": { "type": "number" },
+            "height": { "type": "number" },
+            "zoom": { "type": "number" }
+          }
+        },
         "bannerUrl": { "type": "string", "maxLength": 500000 },
         "screenshotUrl": { "type": "string", "maxLength": 500000 },
         "verificationMethod": {
@@ -219,6 +239,16 @@
             "ign": { "type": "string", "minLength": 1, "maxLength": 64 },
             "level": { "type": "number" },
             "avatarUrl": { "type": "string", "maxLength": 500000 },
+            "avatarCropMeta": {
+              "type": "object",
+              "properties": {
+                "x": { "type": "number" },
+                "y": { "type": "number" },
+                "width": { "type": "number" },
+                "height": { "type": "number" },
+                "zoom": { "type": "number" }
+              }
+            },
             "bannerUrl": { "type": "string", "maxLength": 500000 },
             "screenshotUrl": { "type": "string", "maxLength": 500000 },
             "otherDetails": {
@@ -312,6 +342,242 @@
         "createdAt": { "type": "string" }
       },
       "required": ["uid", "email", "createdAt"]
+    },
+    "WebsiteReport": {
+      "title": "WebsiteReport",
+      "description": "Private user-submitted player, guild, or technical bug report with optional Storage evidence.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "reporterUid": { "type": "string", "maxLength": 128 },
+        "reporterEmail": { "type": "string", "maxLength": 128 },
+        "reporterName": { "type": "string", "maxLength": 64 },
+        "reporterPlayerUid": { "type": "string", "maxLength": 32 },
+        "category": { "type": "string", "maxLength": 80 },
+        "isPlayerRelated": { "type": "boolean" },
+        "reportedPlayerName": { "type": "string", "maxLength": 64 },
+        "reportedPlayerUid": { "type": "string", "maxLength": 32 },
+        "title": { "type": "string", "maxLength": 150 },
+        "description": { "type": "string", "maxLength": 3000 },
+        "evidenceDetails": { "type": "string", "maxLength": 1000 },
+        "attachments": { "type": "array" },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "under_review", "more_info_requested", "resolved", "rejected"]
+        },
+        "priority": { "type": "string", "enum": ["low", "medium", "high", "critical"] },
+        "assignedToUid": { "type": "string", "maxLength": 128 },
+        "assignedToName": { "type": "string", "maxLength": 64 },
+        "adminNotes": { "type": "string", "maxLength": 1500 },
+        "adminReply": { "type": "string", "maxLength": 1500 },
+        "repliedAt": { "type": "string", "maxLength": 64 },
+        "repliedByUid": { "type": "string", "maxLength": 128 },
+        "userFollowUp": { "type": "string", "maxLength": 1500 },
+        "userFollowUpAt": { "type": "string", "maxLength": 64 },
+        "aiAnalysis": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedByUid": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "reporterUid", "reporterName", "category", "isPlayerRelated", "title", "description", "status", "priority", "createdAt", "updatedAt", "updatedByUid"]
+    },
+    "WebsiteFeedback": {
+      "title": "WebsiteFeedback",
+      "description": "User-submitted improvement suggestion or guild experience feedback.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userUid": { "type": "string", "maxLength": 128 },
+        "userEmail": { "type": "string", "maxLength": 128 },
+        "userName": { "type": "string", "maxLength": 64 },
+        "category": { "type": "string", "maxLength": 80 },
+        "title": { "type": "string", "maxLength": 150 },
+        "message": { "type": "string", "maxLength": 3000 },
+        "attachmentUrl": { "type": "string", "maxLength": 2000 },
+        "attachmentName": { "type": "string", "maxLength": 160 },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "under_review", "more_info_requested", "resolved", "rejected"]
+        },
+        "assignedToUid": { "type": "string", "maxLength": 128 },
+        "assignedToName": { "type": "string", "maxLength": 64 },
+        "adminNotes": { "type": "string", "maxLength": 1500 },
+        "adminReply": { "type": "string", "maxLength": 1500 },
+        "repliedAt": { "type": "string", "maxLength": 64 },
+        "repliedByUid": { "type": "string", "maxLength": 128 },
+        "aiSummary": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedByUid": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "userUid", "userName", "category", "title", "message", "status", "createdAt", "updatedAt", "updatedByUid"]
+    },
+    "GroupMessage": {
+      "title": "GroupMessage",
+      "description": "Real-time PRIME FLICK guild group chat message.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "senderUid": { "type": "string", "maxLength": 128 },
+        "senderName": { "type": "string", "maxLength": 64 },
+        "senderPlayerUid": { "type": "string", "maxLength": 32 },
+        "senderAvatarUrl": { "type": "string", "maxLength": 500000 },
+        "senderRole": { "type": "string", "maxLength": 32 },
+        "text": { "type": "string", "maxLength": 2000 },
+        "attachmentUrl": { "type": "string", "maxLength": 2000 },
+        "attachmentType": { "type": "string", "enum": ["image", "video"] },
+        "attachmentName": { "type": "string", "maxLength": 160 },
+        "replyToMessageId": { "type": "string", "maxLength": 128 },
+        "replyToSenderName": { "type": "string", "maxLength": 64 },
+        "replyToSnippet": { "type": "string", "maxLength": 200 },
+        "mentions": { "type": "array" },
+        "pinned": { "type": "boolean" },
+        "pinnedByUid": { "type": "string", "maxLength": 128 },
+        "edited": { "type": "boolean" },
+        "editedAt": { "type": "string", "format": "date-time" },
+        "deleted": { "type": "boolean" },
+        "deletedByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "createdAtMs": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "senderUid", "senderName", "senderRole", "text", "pinned", "edited", "deleted", "createdAt", "createdAtMs", "updatedAt"]
+    },
+    "ChatMention": {
+      "title": "ChatMention",
+      "description": "Private mention index entry linking a chat message to a mentioned UID.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "messageId": { "type": "string", "maxLength": 128 },
+        "mentionedUid": { "type": "string", "maxLength": 128 },
+        "mentionedName": { "type": "string", "maxLength": 64 },
+        "senderUid": { "type": "string", "maxLength": 128 },
+        "senderName": { "type": "string", "maxLength": 64 },
+        "snippet": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "messageId", "mentionedUid", "mentionedName", "senderUid", "senderName", "snippet", "createdAt"]
+    },
+    "ChatNotification": {
+      "title": "ChatNotification",
+      "description": "User-scoped notification for chat mentions and report updates.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "recipientUid": { "type": "string", "maxLength": 128 },
+        "type": { "type": "string", "enum": ["mention", "report_reply", "chat_moderation"] },
+        "title": { "type": "string", "maxLength": 120 },
+        "body": { "type": "string", "maxLength": 300 },
+        "messageId": { "type": "string", "maxLength": 128 },
+        "reportId": { "type": "string", "maxLength": 128 },
+        "senderUid": { "type": "string", "maxLength": 128 },
+        "senderName": { "type": "string", "maxLength": 64 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "recipientUid", "type", "title", "body", "senderUid", "senderName", "read", "createdAt"]
+    },
+    "ChatModerationLog": {
+      "title": "ChatModerationLog",
+      "description": "Advisory Groq AI flags and moderator/owner chat moderation records.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "source": { "type": "string", "enum": ["groq_ai", "manual_moderator", "word_filter"] },
+        "messageId": { "type": "string", "maxLength": 128 },
+        "targetUid": { "type": "string", "maxLength": 128 },
+        "targetName": { "type": "string", "maxLength": 64 },
+        "messageSnippet": { "type": "string", "maxLength": 500 },
+        "flagCategories": { "type": "array" },
+        "severity": { "type": "string", "enum": ["low", "medium", "high"] },
+        "aiReason": { "type": "string", "maxLength": 600 },
+        "actionTaken": { "type": "string", "maxLength": 200 },
+        "status": { "type": "string", "enum": ["flagged", "reviewed", "dismissed", "actioned"] },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorEmail": { "type": "string", "maxLength": 128 },
+        "reviewedByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "source", "flagCategories", "severity", "aiReason", "actionTaken", "status", "actorUid", "createdAt"]
+    },
+    "ChatUserSetting": {
+      "title": "ChatUserSetting",
+      "description": "Per-user mute, chat access revocation, and personal notification settings.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 64 },
+        "muted": { "type": "boolean" },
+        "mutedUntilMs": { "type": "number" },
+        "chatBanned": { "type": "boolean" },
+        "moderationReason": { "type": "string", "maxLength": 300 },
+        "mentionsMuted": { "type": "boolean" },
+        "compactMode": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedByUid": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["uid", "muted", "chatBanned", "mentionsMuted", "compactMode", "updatedAt", "updatedByUid"]
+    },
+    "ChatGlobalSetting": {
+      "title": "ChatGlobalSetting",
+      "description": "Owner/Moderator-managed global settings and blocked words for PRIME FLICK Chat.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "chatEnabled": { "type": "boolean" },
+        "attachmentsEnabled": { "type": "boolean" },
+        "blockedWords": { "type": "array" },
+        "editWindowMinutes": { "type": "number" },
+        "allowModeratorsPin": { "type": "boolean" },
+        "allowModeratorsDelete": { "type": "boolean" },
+        "allowModeratorsMute": { "type": "boolean" },
+        "aiModerationEnabled": { "type": "boolean" },
+        "welcomeBanner": { "type": "string", "maxLength": 300 },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedByUid": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "chatEnabled", "attachmentsEnabled", "blockedWords", "editWindowMinutes", "updatedAt", "updatedByUid"]
+    },
+    "ChatMessageReport": {
+      "title": "ChatMessageReport",
+      "description": "User-submitted report against an individual group chat message.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "messageId": { "type": "string", "maxLength": 128 },
+        "messageSenderUid": { "type": "string", "maxLength": 128 },
+        "messageSenderName": { "type": "string", "maxLength": 64 },
+        "messageText": { "type": "string", "maxLength": 2000 },
+        "messageAttachmentUrl": { "type": "string", "maxLength": 2000 },
+        "reporterUid": { "type": "string", "maxLength": 128 },
+        "reporterName": { "type": "string", "maxLength": 64 },
+        "reason": {
+          "type": "string",
+          "enum": ["Spam", "Harassment", "Abusive language", "Impersonation", "Inappropriate content", "Other"]
+        },
+        "details": { "type": "string", "maxLength": 600 },
+        "status": { "type": "string", "enum": ["pending", "reviewed", "dismissed", "actioned"] },
+        "adminNotes": { "type": "string", "maxLength": 1000 },
+        "reviewedByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "messageId", "messageSenderUid", "reporterUid", "reason", "status", "createdAt", "updatedAt"]
+    },
+    "ChatPresence": {
+      "title": "ChatPresence",
+      "description": "Active heartbeat document for online chat member count.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 64 },
+        "avatarUrl": { "type": "string", "maxLength": 500000 },
+        "lastSeenAtMs": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "lastSeenAtMs", "updatedAt"]
     }
   },
   "firestore": {
@@ -354,6 +620,46 @@
     "/admins/{adminUid}": {
       "schema": { "$ref": "#/entities/AdminUser" },
       "description": "Owner directory."
+    },
+    "/website_reports/{reportId}": {
+      "schema": { "$ref": "#/entities/WebsiteReport" },
+      "description": "Private player, guild, and bug reports with protected evidence."
+    },
+    "/website_feedback/{feedbackId}": {
+      "schema": { "$ref": "#/entities/WebsiteFeedback" },
+      "description": "User feedback and feature suggestions."
+    },
+    "/group_messages/{messageId}": {
+      "schema": { "$ref": "#/entities/GroupMessage" },
+      "description": "PRIME FLICK real-time group chat messages."
+    },
+    "/chat_mentions/{mentionId}": {
+      "schema": { "$ref": "#/entities/ChatMention" },
+      "description": "UID-linked @mention index records."
+    },
+    "/chat_notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/ChatNotification" },
+      "description": "Private per-user notifications for mentions and report updates."
+    },
+    "/chat_moderation_logs/{logId}": {
+      "schema": { "$ref": "#/entities/ChatModerationLog" },
+      "description": "Groq AI chat flags and manual moderation audit records."
+    },
+    "/chat_user_settings/{targetUid}": {
+      "schema": { "$ref": "#/entities/ChatUserSetting" },
+      "description": "Per-user chat mute, ban, and notification preferences."
+    },
+    "/chat_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/ChatGlobalSetting" },
+      "description": "Global PRIME FLICK Chat configuration and blocked words."
+    },
+    "/chat_message_reports/{msgReportId}": {
+      "schema": { "$ref": "#/entities/ChatMessageReport" },
+      "description": "User reports against specific group chat messages."
+    },
+    "/chat_presence/{userUid}": {
+      "schema": { "$ref": "#/entities/ChatPresence" },
+      "description": "Heartbeat presence records for live online member counts."
     }
   }
 }

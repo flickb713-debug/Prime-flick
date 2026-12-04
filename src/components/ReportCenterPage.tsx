@@ -1,0 +1,860 @@
+import React, { useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowRight,
+  CheckCircle2,
+  ClipboardList,
+  FileWarning,
+  ImagePlus,
+  Loader2,
+  LogIn,
+  MessageSquarePlus,
+  Send,
+  ShieldAlert,
+  Trash2,
+  Video,
+  X,
+} from 'lucide-react';
+import { useGuild } from '../context/GuildContext';
+import {
+  uploadPrivateEvidenceFile,
+} from '../lib/reportChatService';
+import {
+  FEEDBACK_CATEGORIES,
+  PLAYER_REQUIRED_REPORT_CATEGORIES,
+  REPORT_CATEGORIES,
+  type FeedbackCategory,
+  type MediaAttachmentItem,
+  type ReportCategory,
+} from '../types/guild';
+
+interface PendingLocalMedia {
+  id: string;
+  file: File;
+  kind: 'image' | 'video';
+  previewUrl: string;
+}
+
+export function ReportCenterPage() {
+  const {
+    user,
+    signingIn,
+    signInGoogle,
+    verifiedMember,
+    userProfile,
+    setActivePage,
+    siteConfig,
+  } = useGuild();
+
+  const accent = siteConfig.theme.accentColor || '#DC143C';
+  const [mode, setMode] = useState<'report' | 'feedback'>('report');
+
+  // Report state
+  const [reportCategory, setReportCategory] = useState<ReportCategory>('Player Report');
+  const [reportedPlayerName, setReportedPlayerName] = useState('');
+  const [reportedPlayerUid, setReportedPlayerUid] = useState('');
+  const [reportTitle, setReportTitle] = useState('');
+  const [reportDescription, setReportDescription] = useState('');
+  const [evidenceDetails, setEvidenceDetails] = useState('');
+  const [reportAttachments, setReportAttachments] = useState<PendingLocalMedia[]>([]);
+
+  // Feedback state
+  const [feedbackCategory, setFeedbackCategory] = useState<FeedbackCategory>('Website Improvement');
+  const [feedbackTitle, setFeedbackTitle] = useState('');
+  const [feedbackMessage, setFeedbackMessage] = useState('');
+  const [feedbackPhoto, setFeedbackPhoto] = useState<PendingLocalMedia | null>(null);
+
+  const [submitting, setSubmitting] = useState(false);
+  const [uploadStatusText, setUploadStatusText] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [submittedConfirmation, setSubmittedConfirmation] = useState<{
+    kind: 'report' | 'feedback';
+    id: string;
+    title: string;
+  } | null>(null);
+
+  const reportPhotoInputRef = useRef<HTMLInputElement | null>(null);
+  const reportVideoInputRef = useRef<HTMLInputElement | null>(null);
+  const feedbackPhotoInputRef = useRef<HTMLInputElement | null>(null);
+
+  const isPlayerRequired = useMemo(
+    () => PLAYER_REQUIRED_REPORT_CATEGORIES.has(reportCategory),
+    [reportCategory]
+  );
+
+  const currentDisplayName =
+    verifiedMember?.ign ||
+    userProfile?.freeFireProfile?.ign ||
+    user?.displayName ||
+    user?.email?.split('@')[0] ||
+    'Member';
+
+  const handleSelectReportFiles = (files: FileList | null, kind: 'image' | 'video') => {
+    if (!files || files.length === 0) return;
+    setErrorMsg(null);
+
+    const nextItems: PendingLocalMedia[] = [];
+    for (const file of Array.from(files)) {
+      if (kind === 'image') {
+        if (!['image/jpeg', 'image/jpg', 'image/png', 'image/webp'].includes(file.type.toLowerCase())) {
+          setErrorMsg('Photos must be JPG, PNG, or WEBP.');
+          continue;
+        }
+        if (file.size > 4 * 1024 * 1024) {
+          setErrorMsg(`Photo "${file.name}" exceeds the 4 MB limit.`);
+          continue;
+        }
+        const currentImages = reportAttachments.filter((a) => a.kind === 'image').length + nextItems.length;
+        if (currentImages >= 3) {
+          setErrorMsg('You can attach up to 3 photos per report.');
+          break;
+        }
+      } else {
+        if (!['video/mp4', 'video/webm', 'video/quicktime'].includes(file.type.toLowerCase())) {
+          setErrorMsg('Videos must be MP4, WEBM, or MOV.');
+          continue;
+        }
+        if (file.size > 15 * 1024 * 1024) {
+          setErrorMsg(`Video "${file.name}" exceeds the 15 MB limit.`);
+          continue;
+        }
+        const currentVideos = reportAttachments.filter((a) => a.kind === 'video').length + nextItems.filter((n) => n.kind === 'video').length;
+        if (currentVideos >= 1) {
+          setErrorMsg('You can attach up to 1 video clip per report.');
+          break;
+        }
+      }
+
+      nextItems.push({
+        id: `att_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        file,
+        kind,
+        previewUrl: URL.createObjectURL(file),
+      });
+    }
+
+    if (nextItems.length > 0) {
+      setReportAttachments((prev) => [...prev, ...nextItems].slice(0, 4));
+    }
+  };
+
+  const removeReportAttachment = (id: string) => {
+    setReportAttachments((prev) => {
+      const target = prev.find((p) => p.id === id);
+      if (target) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((p) => p.id !== id);
+    });
+  };
+
+  const handleSelectFeedbackPhoto = (files: FileList | null) => {
+    const file = files?.[0];
+    if (!file) return;
+    setErrorMsg(null);
+    if (!['image/jpeg', 'image/jpg', 'image/png', 'image/webp'].includes(file.type.toLowerCase())) {
+      setErrorMsg('Feedback photo must be JPG, PNG, or WEBP.');
+      return;
+    }
+    if (file.size > 4 * 1024 * 1024) {
+      setErrorMsg('Feedback photo must be under 4 MB.');
+      return;
+    }
+    if (feedbackPhoto) URL.revokeObjectURL(feedbackPhoto.previewUrl);
+    setFeedbackPhoto({
+      id: `fb_img_${Date.now()}`,
+      file,
+      kind: 'image',
+      previewUrl: URL.createObjectURL(file),
+    });
+  };
+
+  const clearFeedbackPhoto = () => {
+    if (feedbackPhoto) URL.revokeObjectURL(feedbackPhoto.previewUrl);
+    setFeedbackPhoto(null);
+  };
+
+  const handleSubmitReport = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || !user.emailVerified) {
+      setErrorMsg('Sign in with your verified Google account to submit a report.');
+      return;
+    }
+    setErrorMsg(null);
+    setSubmittedConfirmation(null);
+
+    if (isPlayerRequired) {
+      if (!reportedPlayerName.trim() || !reportedPlayerUid.trim()) {
+        setErrorMsg('Reported Player Name and Reported Player UID are required for this category.');
+        return;
+      }
+    }
+    if (reportTitle.trim().length < 3) {
+      setErrorMsg('Please enter a clear report title (at least 3 characters).');
+      return;
+    }
+    if (reportDescription.trim().length < 10) {
+      setErrorMsg('Please provide a detailed description (at least 10 characters).');
+      return;
+    }
+
+    setSubmitting(true);
+    const reportId = `rep_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+
+    try {
+      const uploadedAttachments: MediaAttachmentItem[] = [];
+      for (let i = 0; i < reportAttachments.length; i += 1) {
+        const item = reportAttachments[i];
+        setUploadStatusText(
+          `Validating & uploading ${item.kind} ${i + 1} of ${reportAttachments.length}...`
+        );
+        const uploaded = await uploadPrivateEvidenceFile({
+          file: item.file,
+          folderId: reportId,
+          allowVideo: true,
+          onProgress: (pct) => {
+            setUploadStatusText(
+              `Uploading ${item.kind} ${i + 1}/${reportAttachments.length} (${pct}%)...`
+            );
+          },
+        });
+        uploadedAttachments.push(uploaded);
+      }
+
+      setUploadStatusText('Saving private report record...');
+      const { submitWebsiteReport } = await import('../lib/reportChatService');
+      await submitWebsiteReport({
+        reportId,
+        category: reportCategory,
+        isPlayerRelated: isPlayerRequired || Boolean(reportedPlayerUid.trim()),
+        reportedPlayerName: reportedPlayerName.trim() || null,
+        reportedPlayerUid: reportedPlayerUid.trim() || null,
+        title: reportTitle.trim(),
+        description: reportDescription.trim(),
+        evidenceDetails: evidenceDetails.trim() || null,
+        attachments: uploadedAttachments,
+        reporterName: currentDisplayName,
+        reporterPlayerUid: verifiedMember?.uid || userProfile?.freeFireProfile?.uid || null,
+      });
+
+      reportAttachments.forEach((a) => URL.revokeObjectURL(a.previewUrl));
+      setReportAttachments([]);
+      setReportedPlayerName('');
+      setReportedPlayerUid('');
+      setReportTitle('');
+      setReportDescription('');
+      setEvidenceDetails('');
+      setSubmittedConfirmation({
+        kind: 'report',
+        id: reportId,
+        title: reportTitle.trim(),
+      });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to submit report.');
+    } finally {
+      setSubmitting(false);
+      setUploadStatusText(null);
+    }
+  };
+
+  const handleSubmitFeedback = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || !user.emailVerified) {
+      setErrorMsg('Sign in with your verified Google account to submit feedback.');
+      return;
+    }
+    setErrorMsg(null);
+    setSubmittedConfirmation(null);
+
+    if (feedbackTitle.trim().length < 3) {
+      setErrorMsg('Please enter a feedback title (at least 3 characters).');
+      return;
+    }
+    if (feedbackMessage.trim().length < 5) {
+      setErrorMsg('Please enter your suggestion or message (at least 5 characters).');
+      return;
+    }
+
+    setSubmitting(true);
+    const feedbackId = `fdb_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+
+    try {
+      let attachmentUrl: string | null = null;
+      let attachmentName: string | null = null;
+
+      if (feedbackPhoto) {
+        setUploadStatusText('Validating & uploading photo...');
+        const uploaded = await uploadPrivateEvidenceFile({
+          file: feedbackPhoto.file,
+          folderId: feedbackId,
+          allowVideo: false,
+          onProgress: (pct) => setUploadStatusText(`Uploading photo (${pct}%)...`),
+        });
+        attachmentUrl = uploaded.url;
+        attachmentName = uploaded.name;
+      }
+
+      setUploadStatusText('Saving feedback...');
+      const { submitWebsiteFeedback } = await import('../lib/reportChatService');
+      await submitWebsiteFeedback({
+        feedbackId,
+        category: feedbackCategory,
+        title: feedbackTitle.trim(),
+        message: feedbackMessage.trim(),
+        attachmentUrl,
+        attachmentName,
+        userName: currentDisplayName,
+      });
+
+      clearFeedbackPhoto();
+      setFeedbackTitle('');
+      setFeedbackMessage('');
+      setSubmittedConfirmation({
+        kind: 'feedback',
+        id: feedbackId,
+        title: feedbackTitle.trim(),
+      });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to submit feedback.');
+    } finally {
+      setSubmitting(false);
+      setUploadStatusText(null);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-zinc-900 dark:text-white">
+            PRIME FLICK — Report Center
+          </h1>
+          <p className="mt-1 text-sm text-zinc-600 dark:text-[#A1A1AA]">
+            Report cheating, player misconduct, bugs, or submit suggestions privately to guild leadership.
+          </p>
+        </div>
+        {user && (
+          <button
+            type="button"
+            onClick={() => setActivePage('my_reports')}
+            className="min-h-[44px] px-4 py-2 rounded-xl bg-zinc-100 dark:bg-[#303030] border border-zinc-200 dark:border-[#3A3A3A] text-xs font-semibold text-zinc-900 dark:text-white hover:border-[#DC143C] inline-flex items-center justify-center gap-2 shrink-0 transition-colors cursor-pointer"
+          >
+            <ClipboardList className="w-4 h-4" style={{ color: accent }} />
+            <span>My Reports & Replies</span>
+          </button>
+        )}
+      </div>
+
+      {/* Two large selectable cards: REPORT & FEEDBACK */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <button
+          type="button"
+          onClick={() => {
+            setMode('report');
+            setErrorMsg(null);
+            setSubmittedConfirmation(null);
+          }}
+          className={`text-left rounded-2xl p-6 border-2 transition-all cursor-pointer min-h-[120px] ${
+            mode === 'report'
+              ? 'bg-zinc-900 dark:bg-[#171717] border-[#DC143C] shadow-lg shadow-[#DC143C]/10'
+              : 'bg-zinc-50 dark:bg-[#303030] border-zinc-200 dark:border-[#3A3A3A] hover:border-zinc-400 dark:hover:border-zinc-500'
+          }`}
+        >
+          <div className="flex items-start justify-between gap-4">
+            <div className="space-y-1.5">
+              <span
+                className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider"
+                style={{ color: accent }}
+              >
+                <ShieldAlert className="w-4 h-4" />
+                <span>Option A</span>
+              </span>
+              <h2 className="text-xl font-bold text-zinc-900 dark:text-white tracking-tight">
+                REPORT
+              </h2>
+              <p className="text-xs sm:text-sm text-zinc-600 dark:text-[#A1A1AA]">
+                Report cheating, hacking, abusive behaviour, guild staff complaints, website bugs, or security issues with private evidence.
+              </p>
+            </div>
+            <div
+              className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                mode === 'report' ? 'bg-[#DC143C] text-white' : 'bg-zinc-200 dark:bg-[#212121] text-zinc-500'
+              }`}
+            >
+              <FileWarning className="w-4 h-4" />
+            </div>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setMode('feedback');
+            setErrorMsg(null);
+            setSubmittedConfirmation(null);
+          }}
+          className={`text-left rounded-2xl p-6 border-2 transition-all cursor-pointer min-h-[120px] ${
+            mode === 'feedback'
+              ? 'bg-zinc-900 dark:bg-[#171717] border-[#DC143C] shadow-lg shadow-[#DC143C]/10'
+              : 'bg-zinc-50 dark:bg-[#303030] border-zinc-200 dark:border-[#3A3A3A] hover:border-zinc-400 dark:hover:border-zinc-500'
+          }`}
+        >
+          <div className="flex items-start justify-between gap-4">
+            <div className="space-y-1.5">
+              <span
+                className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider"
+                style={{ color: accent }}
+              >
+                <MessageSquarePlus className="w-4 h-4" />
+                <span>Option B</span>
+              </span>
+              <h2 className="text-xl font-bold text-zinc-900 dark:text-white tracking-tight">
+                FEEDBACK
+              </h2>
+              <p className="text-xs sm:text-sm text-zinc-600 dark:text-[#A1A1AA]">
+                Share new feature ideas, UI/design suggestions, player experience notes, or chat feedback directly with the Owner.
+              </p>
+            </div>
+            <div
+              className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                mode === 'feedback' ? 'bg-[#DC143C] text-white' : 'bg-zinc-200 dark:bg-[#212121] text-zinc-500'
+              }`}
+            >
+              <MessageSquarePlus className="w-4 h-4" />
+            </div>
+          </div>
+        </button>
+      </div>
+
+      {/* Confirmation Banner */}
+      {submittedConfirmation && (
+        <div className="rounded-2xl bg-emerald-500/10 border border-emerald-500/30 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <div className="text-sm font-bold text-zinc-900 dark:text-white">
+                {submittedConfirmation.kind === 'report'
+                  ? 'Report submitted securely!'
+                  : 'Thank you — Feedback submitted!'}
+              </div>
+              <p className="text-xs text-zinc-600 dark:text-zinc-300">
+                Reference ID: <span className="font-mono-tabular font-semibold">{submittedConfirmation.id}</span>. Evidence is stored privately and visible only to you and authorized guild leadership.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActivePage('my_reports')}
+            className="min-h-[44px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
+          >
+            <span>Open My Reports</span>
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Auth Gate Notice */}
+      {!user ? (
+        <div className="rounded-2xl bg-zinc-50 dark:bg-[#303030] border border-zinc-200 dark:border-[#3A3A3A] p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-1.5">
+            <h3 className="text-base font-bold text-zinc-900 dark:text-white">
+              Sign in with Google to submit privately
+            </h3>
+            <p className="text-sm text-zinc-600 dark:text-[#A1A1AA]">
+              Google authentication protects evidence privacy, prevents spam, and lets you track replies in My Reports.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={signingIn}
+            onClick={signInGoogle}
+            style={{ backgroundColor: accent }}
+            className="min-h-[44px] px-5 py-2.5 rounded-xl text-white text-sm font-semibold inline-flex items-center justify-center gap-2 shrink-0 cursor-pointer disabled:opacity-60"
+          >
+            {signingIn ? <Loader2 className="w-4 h-4 animate-spin" /> : <LogIn className="w-4 h-4" />}
+            <span>{signingIn ? 'Signing in...' : 'Google Sign-In'}</span>
+          </button>
+        </div>
+      ) : mode === 'report' ? (
+        /* REPORT FORM */
+        <form
+          onSubmit={handleSubmitReport}
+          className="rounded-2xl bg-zinc-50 dark:bg-[#303030] border border-zinc-200 dark:border-[#3A3A3A] p-5 sm:p-7 space-y-5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-zinc-200 dark:border-[#3A3A3A]">
+            <div>
+              <h3 className="text-base font-bold text-zinc-900 dark:text-white">Submit Official Report</h3>
+              <p className="text-xs text-zinc-500 dark:text-[#A1A1AA]">
+                All evidence files are verified by the backend and kept private to moderation staff.
+              </p>
+            </div>
+            <span className="text-[11px] font-medium px-2.5 py-1 rounded-lg bg-zinc-200 dark:bg-[#212121] text-zinc-700 dark:text-zinc-300">
+              Submitting as {currentDisplayName}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="md:col-span-2">
+              <label
+                htmlFor="report-category"
+                className="block text-xs font-semibold text-zinc-700 dark:text-zinc-200 mb-1.5"
+              >
+                Select Report Category *
+              </label>
+              <select
+                id="report-category"
+                value={reportCategory}
+                onChange={(e) => setReportCategory(e.target.value as ReportCategory)}
+                className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#212121] border border-zinc-300 dark:border-[#3A3A3A] text-sm text-zinc-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#DC143C]"
+              >
+                {REPORT_CATEGORIES.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label
+                htmlFor="reported-player-name"
+                className="block text-xs font-semibold text-zinc-700 dark:text-zinc-200 mb-1.5"
+              >
+                Reported Player Name {isPlayerRequired ? '*' : '(Optional)'}
+              </label>
+              <input
+                id="reported-player-name"
+                type="text"
+                maxLength={64}
+                required={isPlayerRequired}
+                value={reportedPlayerName}
+                onChange={(e) => setReportedPlayerName(e.target.value)}
+                placeholder={isPlayerRequired ? 'Enter in-game nickname' : 'Optional if applicable'}
+                className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#212121] border border-zinc-300 dark:border-[#3A3A3A] text-sm text-zinc-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#DC143C]"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="reported-player-uid"
+                className="block text-xs font-semibold text-zinc-700 dark:text-zinc-200 mb-1.5"
+              >
+                Reported Player UID {isPlayerRequired ? '*' : '(Optional)'}
+              </label>
+              <input
+                id="reported-player-uid"
+                type="text"
+                maxLength={32}
+                required={isPlayerRequired}
+                value={reportedPlayerUid}
+                onChange={(e) => setReportedPlayerUid(e.target.value)}
+                placeholder={isPlayerRequired ? 'Enter Free Fire UID' : 'Optional UID'}
+                className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#212121] border border-zinc-300 dark:border-[#3A3A3A] text-sm font-mono-tabular text-zinc-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#DC143C]"
+              />
+            </div>
+
+            <div className="md:col-span-2">
+              <label
+                htmlFor="report-title"
+                className="block text-xs font-semibold text-zinc-700 dark:text-zinc-200 mb-1.5"
+              >
+                Report Title *
+              </label>
+              <input
+                id="report-title"
+                type="text"
+                maxLength={150}
+                required
+                value={reportTitle}
+                onChange={(e) => setReportTitle(e.target.value)}
+                placeholder="Brief summary of the issue"
+                className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#212121] border border-zinc-300 dark:border-[#3A3A3A] text-sm text-zinc-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#DC143C]"
+              />
+            </div>
+
+            <div className="md:col-span-2">
+              <label
+                htmlFor="report-description"
+                className="block text-xs font-semibold text-zinc-700 dark:text-zinc-200 mb-1.5"
+              >
+                Detailed Description *
+              </label>
+              <textarea
+                id="report-description"
+                rows={4}
+                maxLength={3000}
+                required
+                value={reportDescription}
+                onChange={(e) => setReportDescription(e.target.value)}
+                placeholder="Describe what happened, when it happened, and any relevant context..."
+                className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#212121] border border-zinc-300 dark:border-[#3A3A3A] text-sm text-zinc-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#DC143C]"
+              />
+            </div>
+
+            <div className="md:col-span-2">
+              <label
+                htmlFor="report-evidence-notes"
+                className="block text-xs font-semibold text-zinc-700 dark:text-zinc-200 mb-1.5"
+              >
+                Optional Evidence Details
+              </label>
+              <input
+                id="report-evidence-notes"
+                type="text"
+                maxLength={1000}
+                value={evidenceDetails}
+                onChange={(e) => setEvidenceDetails(e.target.value)}
+                placeholder="Timestamps, match mode, or extra notes about your evidence"
+                className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#212121] border border-zinc-300 dark:border-[#3A3A3A] text-sm text-zinc-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#DC143C]"
+              />
+            </div>
+          </div>
+
+          {/* Evidence Attachments */}
+          <div className="space-y-3 pt-1">
+            <div className="flex flex-wrap items-center gap-3">
+              <input
+                ref={reportPhotoInputRef}
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                multiple
+                className="hidden"
+                onChange={(e) => {
+                  handleSelectReportFiles(e.target.files, 'image');
+                  e.target.value = '';
+                }}
+              />
+              <input
+                ref={reportVideoInputRef}
+                type="file"
+                accept="video/mp4,video/webm,video/quicktime"
+                className="hidden"
+                onChange={(e) => {
+                  handleSelectReportFiles(e.target.files, 'video');
+                  e.target.value = '';
+                }}
+              />
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => reportPhotoInputRef.current?.click()}
+                className="min-h-[44px] px-4 py-2 rounded-xl bg-white dark:bg-[#212121] border border-zinc-300 dark:border-[#3A3A3A] hover:border-[#DC143C] text-xs font-semibold text-zinc-800 dark:text-zinc-100 inline-flex items-center gap-2 cursor-pointer"
+              >
+                <ImagePlus className="w-4 h-4" style={{ color: accent }} />
+                <span>Attach Photo (JPG/PNG/WEBP, max 4MB)</span>
+              </button>
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => reportVideoInputRef.current?.click()}
+                className="min-h-[44px] px-4 py-2 rounded-xl bg-white dark:bg-[#212121] border border-zinc-300 dark:border-[#3A3A3A] hover:border-[#DC143C] text-xs font-semibold text-zinc-800 dark:text-zinc-100 inline-flex items-center gap-2 cursor-pointer"
+              >
+                <Video className="w-4 h-4" style={{ color: accent }} />
+                <span>Attach Video (MP4/WEBM/MOV, max 15MB)</span>
+              </button>
+            </div>
+
+            {reportAttachments.length > 0 && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {reportAttachments.map((att) => (
+                  <div
+                    key={att.id}
+                    className="relative rounded-xl overflow-hidden bg-black/70 border border-zinc-300 dark:border-[#3A3A3A]"
+                  >
+                    {att.kind === 'image' ? (
+                      <img
+                        src={att.previewUrl}
+                        alt={att.file.name}
+                        className="w-full h-36 object-cover"
+                      />
+                    ) : (
+                      <video
+                        src={att.previewUrl}
+                        controls
+                        className="w-full h-36 object-cover bg-black"
+                      />
+                    )}
+                    <div className="px-2.5 py-2 flex items-center justify-between gap-2 bg-zinc-900/90 text-white">
+                      <span className="text-[11px] truncate">{att.file.name}</span>
+                      <button
+                        type="button"
+                        disabled={submitting}
+                        onClick={() => removeReportAttachment(att.id)}
+                        aria-label={`Remove ${att.file.name}`}
+                        className="min-w-[32px] min-h-[32px] rounded-lg bg-red-600/20 hover:bg-red-600/40 text-red-300 flex items-center justify-center cursor-pointer shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {errorMsg && (
+            <div className="rounded-xl bg-red-500/10 border border-red-500/30 px-4 py-3 text-xs text-red-400 flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{errorMsg}</span>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+            <span className="text-xs text-zinc-500 dark:text-[#A1A1AA]">
+              {uploadStatusText || 'Private evidence URLs are never listed publicly.'}
+            </span>
+            <button
+              type="submit"
+              disabled={submitting}
+              style={{ backgroundColor: accent }}
+              className="min-h-[44px] px-6 py-2.5 rounded-xl text-white text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 hover:opacity-95"
+            >
+              {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+              <span>{submitting ? 'Submitting Report...' : 'Send Report'}</span>
+            </button>
+          </div>
+        </form>
+      ) : (
+        /* FEEDBACK FORM */
+        <form
+          onSubmit={handleSubmitFeedback}
+          className="rounded-2xl bg-zinc-50 dark:bg-[#303030] border border-zinc-200 dark:border-[#3A3A3A] p-5 sm:p-7 space-y-5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-zinc-200 dark:border-[#3A3A3A]">
+            <div>
+              <h3 className="text-base font-bold text-zinc-900 dark:text-white">Share Guild & Website Feedback</h3>
+              <p className="text-xs text-zinc-500 dark:text-[#A1A1AA]">
+                Help shape future PRIME FLICK updates, tournaments, and UI polish.
+              </p>
+            </div>
+            <span className="text-[11px] font-medium px-2.5 py-1 rounded-lg bg-zinc-200 dark:bg-[#212121] text-zinc-700 dark:text-zinc-300">
+              Submitting as {currentDisplayName}
+            </span>
+          </div>
+
+          <div className="space-y-4">
+            <div>
+              <label
+                htmlFor="feedback-category"
+                className="block text-xs font-semibold text-zinc-700 dark:text-zinc-200 mb-1.5"
+              >
+                Feedback Category *
+              </label>
+              <select
+                id="feedback-category"
+                value={feedbackCategory}
+                onChange={(e) => setFeedbackCategory(e.target.value as FeedbackCategory)}
+                className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#212121] border border-zinc-300 dark:border-[#3A3A3A] text-sm text-zinc-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#DC143C]"
+              >
+                {FEEDBACK_CATEGORIES.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label
+                htmlFor="feedback-title"
+                className="block text-xs font-semibold text-zinc-700 dark:text-zinc-200 mb-1.5"
+              >
+                Feedback Title *
+              </label>
+              <input
+                id="feedback-title"
+                type="text"
+                maxLength={150}
+                required
+                value={feedbackTitle}
+                onChange={(e) => setFeedbackTitle(e.target.value)}
+                placeholder="Short title for your suggestion"
+                className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#212121] border border-zinc-300 dark:border-[#3A3A3A] text-sm text-zinc-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#DC143C]"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="feedback-message"
+                className="block text-xs font-semibold text-zinc-700 dark:text-zinc-200 mb-1.5"
+              >
+                Your Message / Suggestion *
+              </label>
+              <textarea
+                id="feedback-message"
+                rows={4}
+                maxLength={3000}
+                required
+                value={feedbackMessage}
+                onChange={(e) => setFeedbackMessage(e.target.value)}
+                placeholder="Share your idea, UI suggestion, or experience feedback..."
+                className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#212121] border border-zinc-300 dark:border-[#3A3A3A] text-sm text-zinc-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#DC143C]"
+              />
+            </div>
+
+            <div className="space-y-2.5">
+              <input
+                ref={feedbackPhotoInputRef}
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                className="hidden"
+                onChange={(e) => {
+                  handleSelectFeedbackPhoto(e.target.files);
+                  e.target.value = '';
+                }}
+              />
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => feedbackPhotoInputRef.current?.click()}
+                className="min-h-[44px] px-4 py-2 rounded-xl bg-white dark:bg-[#212121] border border-zinc-300 dark:border-[#3A3A3A] hover:border-[#DC143C] text-xs font-semibold text-zinc-800 dark:text-zinc-100 inline-flex items-center gap-2 cursor-pointer"
+              >
+                <ImagePlus className="w-4 h-4" style={{ color: accent }} />
+                <span>Optional Photo Attachment (max 4MB)</span>
+              </button>
+
+              {feedbackPhoto && (
+                <div className="max-w-xs relative rounded-xl overflow-hidden border border-zinc-300 dark:border-[#3A3A3A]">
+                  <img
+                    src={feedbackPhoto.previewUrl}
+                    alt={feedbackPhoto.file.name}
+                    className="w-full h-36 object-cover"
+                  />
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={clearFeedbackPhoto}
+                    aria-label="Remove feedback photo"
+                    className="absolute top-2 right-2 min-w-[32px] min-h-[32px] rounded-lg bg-black/75 text-white flex items-center justify-center cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {errorMsg && (
+            <div className="rounded-xl bg-red-500/10 border border-red-500/30 px-4 py-3 text-xs text-red-400 flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{errorMsg}</span>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+            <span className="text-xs text-zinc-500 dark:text-[#A1A1AA]">
+              {uploadStatusText || 'Feedback is reviewed directly by PRIME FLICK leadership.'}
+            </span>
+            <button
+              type="submit"
+              disabled={submitting}
+              style={{ backgroundColor: accent }}
+              className="min-h-[44px] px-6 py-2.5 rounded-xl text-white text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 hover:opacity-95"
+            >
+              {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+              <span>{submitting ? 'Submitting...' : 'Submit Feedback'}</span>
+            </button>
+          </div>
+        </form>
+      )}
+    </div>
+  );
+}

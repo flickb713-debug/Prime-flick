@@ -16,7 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { useGuild } from '../../context/GuildContext';
-import { resolvePublicAssetUrl } from '../../lib/apiConfig';
+import { buildApiUrl, parseApiJsonResponse, resolvePublicAssetUrl } from '../../lib/apiConfig';
 import {
   appendOwnerChatRecord,
   executeOwnerAiProposal,
@@ -186,9 +186,30 @@ export function OwnerChatView() {
   } | null>(null);
 
   const [lastReceipt, setLastReceipt] = useState<OwnerAiExecuteResponse | null>(null);
+  const [groqConfigured, setGroqConfigured] = useState<boolean | null>(null);
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const checkGroqHealth = async () => {
+      try {
+        const resp = await fetch(buildApiUrl('/api/health'));
+        if (!resp.ok) return;
+        const data = await parseApiJsonResponse<{ ok?: boolean; hasGroqKey?: boolean }>(resp);
+        if (active && typeof data.hasGroqKey === 'boolean') {
+          setGroqConfigured(data.hasGroqKey);
+        }
+      } catch {
+        // Ignore network errors during background health probe
+      }
+    };
+    void checkGroqHealth();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -408,6 +429,20 @@ export function OwnerChatView() {
           )}
         </button>
       </div>
+
+      {groqConfigured === false && (
+        <div
+          role="status"
+          className="mx-4 sm:mx-6 mt-3 p-3 rounded-xl bg-amber-500/15 border border-amber-500/45 text-xs text-amber-200 flex items-start gap-2 shrink-0"
+        >
+          <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+          <span className="flex-1 leading-relaxed">
+            <strong>Action Required:</strong> <code>GROQ_API_KEY</code> is not configured in
+            server secrets on the backend. Add <code>GROQ_API_KEY</code> in your EthioDeploy
+            environment secrets and restart the service to enable Owner AI Assistant &amp; Vision.
+          </span>
+        </div>
+      )}
 
       {/* Error Banner */}
       {errorMsg && (

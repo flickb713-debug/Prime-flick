@@ -28,8 +28,10 @@ export const DEFAULT_SITE_CONFIG: SiteConfig = {
   },
   navigation: [
     { id: 'home', label: 'Home', visible: true },
-    { id: 'player', label: 'Players', visible: true },
+    { id: 'player', label: 'Player', visible: true },
     { id: 'leaderboard', label: 'Leaderboard', visible: true },
+    { id: 'chat', label: 'PRIME FLICK Chat', visible: true },
+    { id: 'report', label: 'Report / Feedback', visible: true },
     { id: 'about', label: 'About', visible: true },
   ],
   sections: [
@@ -93,7 +95,7 @@ export const DEFAULT_SITE_CONFIG: SiteConfig = {
   },
   aboutPage: {
     title: 'About PRIME FLICK',
-    subtitle: 'Official guild identity, regional details, and verified community channels.',
+    subtitle: 'Official guild identity, regional details, rules, and verified community channels.',
     policyTitle: 'Data Integrity Policy',
     policyBody:
       'All guild levels, Glory totals, player profiles, and leaderboard rankings on PRIME FLICK come strictly from verified Firestore records or an authorized server-side data provider. When live game fields are unavailable, they are labeled honestly rather than simulated.',
@@ -118,6 +120,41 @@ export const DEFAULT_SITE_CONFIG: SiteConfig = {
   },
 };
 
+function mergeNavigationItems(rawNav: unknown): SiteConfig['navigation'] {
+  if (!Array.isArray(rawNav) || rawNav.length === 0) {
+    return structuredClone(DEFAULT_SITE_CONFIG.navigation);
+  }
+  const existingIds = new Set(
+    rawNav
+      .filter((item): item is { id: SiteConfig['navigation'][number]['id']; label: string; visible: boolean } =>
+        Boolean(item && typeof item === 'object' && 'id' in item)
+      )
+      .map((item) => item.id)
+  );
+  const merged = rawNav
+    .filter((item): item is SiteConfig['navigation'][number] =>
+      Boolean(item && typeof item === 'object' && 'id' in item)
+    )
+    .map((item) => ({ ...item }));
+
+  const requiredAdditions: SiteConfig['navigation'] = [
+    { id: 'chat', label: 'PRIME FLICK Chat', visible: true },
+    { id: 'report', label: 'Report / Feedback', visible: true },
+  ];
+
+  for (const reqItem of requiredAdditions) {
+    if (!existingIds.has(reqItem.id)) {
+      const aboutIdx = merged.findIndex((n) => n.id === 'about');
+      if (aboutIdx !== -1) {
+        merged.splice(aboutIdx, 0, reqItem);
+      } else {
+        merged.push(reqItem);
+      }
+    }
+  }
+  return merged;
+}
+
 export function mergeSiteConfig(raw: Partial<SiteConfig> | null | undefined): SiteConfig {
   if (!raw) return structuredClone(DEFAULT_SITE_CONFIG);
   return {
@@ -131,10 +168,7 @@ export function mergeSiteConfig(raw: Partial<SiteConfig> | null | undefined): Si
       ...DEFAULT_SITE_CONFIG.branding,
       ...(raw.branding ?? {}),
     },
-    navigation:
-      Array.isArray(raw.navigation) && raw.navigation.length > 0
-        ? raw.navigation
-        : DEFAULT_SITE_CONFIG.navigation,
+    navigation: mergeNavigationItems(raw.navigation),
     sections:
       Array.isArray(raw.sections) && raw.sections.length > 0
         ? raw.sections

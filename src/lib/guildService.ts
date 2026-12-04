@@ -10,8 +10,6 @@ import {
   orderBy,
   query,
   serverTimestamp,
-  setDoc,
-  updateDoc,
   where,
   writeBatch,
   type Unsubscribe,
@@ -29,6 +27,13 @@ import {
   testFirestoreConnection,
 } from './firebase';
 import {
+  cleanBatchSet,
+  cleanBatchUpdate,
+  cleanUndefined,
+  safeSetDoc,
+  safeUpdateDoc,
+} from './firestoreUtils';
+import {
   DEFAULT_SITE_CONFIG,
   mergeSiteConfig,
   PRIME_FLICK_GUILD_ID,
@@ -45,6 +50,7 @@ import type {
   ApplicationHistoryEntry,
   ApplicationStatus,
   AppUserProfile,
+  AvatarCropMeta,
   FreeFireProfileOtherDetails,
   GuildMember,
   GuildMemberRequest,
@@ -196,7 +202,7 @@ export async function syncUserProfileOnSignIn(user: User): Promise<void> {
     const cleanEmail = (user.email || '').trim().slice(0, 128);
 
     if (!snap.exists()) {
-      await setDoc(userRef, {
+      await safeSetDoc(userRef, {
         uid: user.uid,
         email: cleanEmail,
         displayName: cleanName,
@@ -223,7 +229,7 @@ export async function syncUserProfileOnSignIn(user: User): Promise<void> {
         updatePayload.staffRole = 'owner';
         updatePayload.disabled = false;
       }
-      await updateDoc(userRef, updatePayload);
+      await safeUpdateDoc(userRef, updatePayload);
     }
   } catch (err) {
     console.warn('User profile sync notice:', err instanceof Error ? err.message : err);
@@ -239,7 +245,7 @@ export async function ensureOwnerBootstrapData(): Promise<void> {
     const adminRef = doc(db, 'admins', user.uid);
     const adminSnap = await getDoc(adminRef);
     if (!adminSnap.exists()) {
-      await setDoc(adminRef, {
+      await safeSetDoc(adminRef, {
         uid: user.uid,
         email: user.email || OWNER_EMAIL,
         createdAt: serverTimestamp(),
@@ -252,7 +258,7 @@ export async function ensureOwnerBootstrapData(): Promise<void> {
       const roleRef = doc(db, 'rbac_roles', roleDef.id);
       const roleSnap = await getDoc(roleRef);
       if (!roleSnap.exists()) {
-        await setDoc(roleRef, {
+        await safeSetDoc(roleRef, {
           ...roleDef,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
@@ -265,7 +271,7 @@ export async function ensureOwnerBootstrapData(): Promise<void> {
     const gsRef = doc(db, 'guild_settings', PRIME_FLICK_GUILD_ID);
     const gsSnap = await getDoc(gsRef);
     if (!gsSnap.exists()) {
-      await setDoc(gsRef, {
+      await safeSetDoc(gsRef, {
         ...DEFAULT_GUILD_SETTINGS,
         updatedAt: serverTimestamp(),
         updatedByUid: user.uid,
@@ -276,7 +282,7 @@ export async function ensureOwnerBootstrapData(): Promise<void> {
     const scRef = doc(db, 'site_config', PRIME_FLICK_GUILD_ID);
     const scSnap = await getDoc(scRef);
     if (!scSnap.exists()) {
-      await setDoc(scRef, {
+      await safeSetDoc(scRef, {
         ...DEFAULT_SITE_CONFIG,
         updatedAt: serverTimestamp(),
         updatedByUid: user.uid,
@@ -396,6 +402,29 @@ export function subscribeGuildMembers(
   );
 }
 
+function mapAvatarCropMeta(raw: unknown): AvatarCropMeta | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const m = raw as Record<string, unknown>;
+  const x = Number(m.x);
+  const y = Number(m.y);
+  const width = Number(m.width);
+  const height = Number(m.height);
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(width) || !Number.isFinite(height)) {
+    return null;
+  }
+  const zoomNum = Number(m.zoom);
+  const out: AvatarCropMeta = {
+    x: Number(Math.max(0, Math.min(100, x)).toFixed(2)),
+    y: Number(Math.max(0, Math.min(100, y)).toFixed(2)),
+    width: Number(Math.max(1, Math.min(100, width)).toFixed(2)),
+    height: Number(Math.max(1, Math.min(100, height)).toFixed(2)),
+  };
+  if (Number.isFinite(zoomNum) && zoomNum >= 0.5 && zoomNum <= 6) {
+    out.zoom = Number(zoomNum.toFixed(2));
+  }
+  return out;
+}
+
 function mapUserFreeFireProfile(raw: unknown): UserFreeFireProfile | null {
   if (!raw || typeof raw !== 'object') return null;
   const ff = raw as Record<string, unknown>;
@@ -421,6 +450,7 @@ function mapUserFreeFireProfile(raw: unknown): UserFreeFireProfile | null {
     ign,
     level: typeof ff.level === 'number' && Number.isFinite(ff.level) ? ff.level : null,
     avatarUrl: sanitizeSafeUrl(typeof ff.avatarUrl === 'string' ? ff.avatarUrl : null),
+    avatarCropMeta: mapAvatarCropMeta(ff.avatarCropMeta),
     bannerUrl: sanitizeSafeUrl(typeof ff.bannerUrl === 'string' ? ff.bannerUrl : null),
     screenshotUrl: sanitizeSafeUrl(typeof ff.screenshotUrl === 'string' ? ff.screenshotUrl : null),
     otherDetails,
@@ -565,9 +595,10 @@ function mapRequestDoc(docSnap: { id: string; data: () => Record<string, unknown
     userEmail: typeof d.userEmail === 'string' ? d.userEmail : null,
     uid: typeof d.uid === 'string' ? d.uid : '',
     ign: typeof d.ign === 'string' ? d.ign : '',
-    level: typeof d.level === 'number' ? d.level : null,
-    totalGlory: typeof d.totalGlory === 'number' ? d.totalGlory : null,
+    level: typeof d.level === 'number' && Number.isFinite(d.level) ? d.level : null,
+    totalGlory: typeof d.totalGlory === 'number' && Number.isFinite(d.totalGlory) ? d.totalGlory : null,
     avatarUrl: sanitizeSafeUrl(typeof d.avatarUrl === 'string' ? d.avatarUrl : null),
+    avatarCropMeta: mapAvatarCropMeta(d.avatarCropMeta),
     bannerUrl: sanitizeSafeUrl(typeof d.bannerUrl === 'string' ? d.bannerUrl : null),
     screenshotUrl: sanitizeSafeUrl(typeof d.screenshotUrl === 'string' ? d.screenshotUrl : null),
     verificationMethod:
@@ -748,7 +779,7 @@ export async function logStaffActivity(
   }
   const id = `log_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
   try {
-    await setDoc(doc(db, 'activity_logs', id), {
+    await safeSetDoc(doc(db, 'activity_logs', id), {
       id,
       action: action.slice(0, 128),
       detail: detail.slice(0, 500),
@@ -766,17 +797,36 @@ export async function logStaffActivity(
 
 export const logOwnerActivity = logStaffActivity;
 
-// --- Fast Timeout-Bounded Storage Upload Helper ---
+// --- Firebase Storage Upload Helper (Strict or Graceful Fallback Mode) ---
 
 export async function uploadImageAsset(
   dataUrl: string,
   folder: 'avatars' | 'site-assets' | 'verification-screenshots' | 'banners',
-  fileKey: string
+  fileKey: string,
+  options?: { requireStorage?: boolean; timeoutMs?: number }
 ): Promise<string | null> {
   const user = auth.currentUser;
   const safeFallback = sanitizeSafeUrl(dataUrl);
-  if (!user) return safeFallback;
-  if (!storage) return safeFallback;
+  const requireStorage = Boolean(options?.requireStorage);
+  const timeoutMs = options?.timeoutMs ?? 12000;
+
+  // Already a permanent remote HTTPS URL — no re-upload required
+  if (safeFallback && safeFallback.startsWith('https://')) {
+    return safeFallback;
+  }
+
+  if (!user) {
+    if (requireStorage) {
+      throw new Error('Verified Google Sign-In is required to upload images to Firebase Storage.');
+    }
+    return safeFallback;
+  }
+  if (!storage) {
+    if (requireStorage) {
+      throw new Error('Firebase Storage is not initialized in this browser.');
+    }
+    return safeFallback;
+  }
 
   try {
     const cleanName = fileKey.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
@@ -787,11 +837,20 @@ export async function uploadImageAsset(
         await uploadString(ref, dataUrl, 'data_url');
         return await getDownloadURL(ref);
       })(),
-      3500,
-      'Firebase Storage upload timed out'
+      timeoutMs,
+      `Firebase Storage upload timed out after ${Math.round(timeoutMs / 1000)}s. Please check your connection and try again.`
     );
-    return sanitizeSafeUrl(url) || safeFallback;
-  } catch {
+    const safeRemoteUrl = sanitizeSafeUrl(url);
+    if (!safeRemoteUrl || !safeRemoteUrl.startsWith('https://')) {
+      throw new Error('Firebase Storage returned an invalid download URL.');
+    }
+    return safeRemoteUrl;
+  } catch (err) {
+    if (requireStorage) {
+      throw err instanceof Error
+        ? err
+        : new Error('Firebase Storage upload failed. Please check permissions and retry.');
+    }
     return safeFallback;
   }
 }
@@ -886,7 +945,7 @@ export async function submitPlayerVerificationRequest(params: {
 
     const reqPath = `guild_member_requests/${requestId}`;
     try {
-      await setDoc(doc(db, 'guild_member_requests', requestId), {
+      await safeSetDoc(doc(db, 'guild_member_requests', requestId), {
         id: requestId,
         userUid: user.uid,
         userEmail: user.email || null,
@@ -895,6 +954,7 @@ export async function submitPlayerVerificationRequest(params: {
         level: null,
         totalGlory: 0,
         avatarUrl: null,
+        avatarCropMeta: null,
         bannerUrl: null,
         screenshotUrl: storedScreenshotUrl,
         verificationMethod: 'manual_screenshot',
@@ -916,47 +976,64 @@ export async function submitPlayerVerificationRequest(params: {
 
   return await withTimeout(
     executeSubmission(),
-    12000,
+    15000,
     'Submission timed out while saving to Firebase. Please check your connection and retry.'
   );
 }
 
-// --- Confirm AI-Extracted Profile -> Save to User Profile + Pending Verification Queue ---
+// --- Confirm AI-Extracted or Manually Cropped Profile -> Save to Firebase Storage + Firestore ---
 
 export async function confirmExtractedPlayerProfile(params: {
   analysis: ProfileAnalysisResult;
   croppedAvatarDataUrl: string | null;
   croppedBannerDataUrl: string | null;
   screenshotDataUrl: string | null;
-}): Promise<{ uid: string; ign: string; queued: boolean }> {
+  avatarCropMeta?: AvatarCropMeta | null;
+  requireStorageAvatar?: boolean;
+}): Promise<{ uid: string; ign: string; queued: boolean; avatarUrl: string; bannerUrl: string }> {
   const user = auth.currentUser;
   if (!user || !user.emailVerified) {
     throw new Error('Verified Google Sign-In is required to save your Free Fire profile.');
   }
 
-  const executeConfirmation = async (): Promise<{ uid: string; ign: string; queued: boolean }> => {
-    const { analysis, croppedAvatarDataUrl, croppedBannerDataUrl, screenshotDataUrl } = params;
+  const executeConfirmation = async (): Promise<{
+    uid: string;
+    ign: string;
+    queued: boolean;
+    avatarUrl: string;
+    bannerUrl: string;
+  }> => {
+    const {
+      analysis,
+      croppedAvatarDataUrl,
+      croppedBannerDataUrl,
+      screenshotDataUrl,
+      requireStorageAvatar,
+    } = params;
 
     if (!analysis.certain || !analysis.ign || !analysis.uid || !isValidFreeFirePlayerId(analysis.uid)) {
       throw new Error(
         analysis.clarityReason ||
-          'Profile text is unclear or incomplete. Please upload a clearer Free Fire profile screenshot.'
+          'Please enter a valid Free Fire nickname (IGN) and numeric UID (5-15 digits).'
       );
     }
 
     const validAvatarDataUrl = sanitizeSafeUrl(croppedAvatarDataUrl);
     if (!analysis.avatarBox || !validAvatarDataUrl) {
       throw new Error(
-        'Could not extract the small square profile avatar near your nickname. Please upload a clearer Free Fire profile screenshot.'
+        'Could not generate the cropped avatar image. Please adjust the crop box and try again.'
       );
     }
 
-    const validBannerDataUrl = sanitizeSafeUrl(croppedBannerDataUrl);
-    if (!analysis.bannerBox || !validBannerDataUrl) {
-      throw new Error(
-        'Could not extract the wide horizontal profile banner separately from the avatar. Please upload a clearer Free Fire profile screenshot.'
-      );
-    }
+    const validBannerDataUrl = sanitizeSafeUrl(croppedBannerDataUrl) || validAvatarDataUrl;
+    const cleanCropMeta: AvatarCropMeta = mapAvatarCropMeta(
+      params.avatarCropMeta || analysis.avatarCropMeta || analysis.avatarBox
+    ) || {
+      x: Number(analysis.avatarBox.x.toFixed(2)),
+      y: Number(analysis.avatarBox.y.toFixed(2)),
+      width: Number(analysis.avatarBox.width.toFixed(2)),
+      height: Number(analysis.avatarBox.height.toFixed(2)),
+    };
 
     const token = await user.getIdToken();
     ensureBackendAvailable('Profile verification');
@@ -982,13 +1059,13 @@ export async function confirmExtractedPlayerProfile(params: {
           issuedAt: analysis.issuedAt,
         }),
       },
-      7000,
+      9000,
       'Verification server timed out. Please check your connection and try again.'
     );
 
     const valData = await parseApiJsonResponse<{ valid?: boolean; error?: string }>(valResp);
     if (!valResp.ok || !valData.valid) {
-      throw new Error(valData.error || 'Server verification of AI-extracted profile failed.');
+      throw new Error(valData.error || 'Server verification of player profile failed.');
     }
 
     const cleanUid = sanitizeUid(analysis.uid);
@@ -999,16 +1076,25 @@ export async function confirmExtractedPlayerProfile(params: {
         : null;
 
     const [storedAvatarUrl, storedBannerUrl, storedScreenshotUrl] = await Promise.all([
-      uploadImageAsset(validAvatarDataUrl, 'avatars', cleanUid),
-      uploadImageAsset(validBannerDataUrl, 'banners', cleanUid),
+      uploadImageAsset(validAvatarDataUrl, 'avatars', cleanUid, {
+        requireStorage: Boolean(requireStorageAvatar),
+        timeoutMs: 15000,
+      }),
+      uploadImageAsset(validBannerDataUrl, 'banners', cleanUid, {
+        requireStorage: false,
+        timeoutMs: 12000,
+      }),
       screenshotDataUrl
-        ? uploadImageAsset(screenshotDataUrl, 'verification-screenshots', cleanUid)
+        ? uploadImageAsset(screenshotDataUrl, 'verification-screenshots', cleanUid, {
+            requireStorage: false,
+            timeoutMs: 12000,
+          })
         : Promise.resolve(null),
     ]);
 
     if (!storedAvatarUrl || !storedBannerUrl) {
       throw new Error(
-        'Failed to store both the extracted Free Fire avatar and profile banner images. Please retry.'
+        'Failed to store the extracted Free Fire avatar and banner images in Firebase.'
       );
     }
 
@@ -1041,35 +1127,45 @@ export async function confirmExtractedPlayerProfile(params: {
       }
     }
 
-    const freeFireProfile: UserFreeFireProfile = {
-      uid: cleanUid,
-      ign: cleanIgn,
-      level: cleanLevel,
-      avatarUrl: storedAvatarUrl,
-      bannerUrl: storedBannerUrl,
-      screenshotUrl: storedScreenshotUrl,
-      otherDetails: cleanOtherDetails,
-      verificationStatus: 'pending_verification',
-      onboardingCompleted: true,
-      modelUsed: analysis.modelUsed ? analysis.modelUsed.slice(0, 128) : null,
-      extractedAt: getPakistanTimeString().slice(0, 64),
-    };
-
     const userRef = doc(db, 'users', user.uid);
     const userPath = `users/${user.uid}`;
+    let freeFireProfile: UserFreeFireProfile;
+    const ownerFlag = isUserOwner(user);
     try {
       const userSnap = await getDoc(userRef);
+      const existingData = userSnap.exists() ? userSnap.data() : null;
+      const existingFf = mapUserFreeFireProfile(existingData?.freeFireProfile);
       const safePhoto = sanitizeSafeUrl(user.photoURL);
       const cleanName = user.displayName ? user.displayName.trim().slice(0, 128) : null;
       const cleanEmail = (user.email || 'user@primeflick.local').trim().slice(0, 128);
 
+      const nextVerificationStatus: 'pending_verification' | 'verified' =
+        ownerFlag && existingFf?.verificationStatus === 'verified'
+          ? 'verified'
+          : 'pending_verification';
+
+      freeFireProfile = {
+        uid: cleanUid,
+        ign: cleanIgn,
+        level: cleanLevel,
+        avatarUrl: storedAvatarUrl,
+        avatarCropMeta: cleanCropMeta,
+        bannerUrl: storedBannerUrl,
+        screenshotUrl: storedScreenshotUrl ?? existingFf?.screenshotUrl ?? null,
+        otherDetails: cleanOtherDetails,
+        verificationStatus: nextVerificationStatus,
+        onboardingCompleted: true,
+        modelUsed: analysis.modelUsed ? analysis.modelUsed.slice(0, 128) : 'manual-crop',
+        extractedAt: getPakistanTimeString().slice(0, 64),
+      };
+
       if (!userSnap.exists()) {
-        await setDoc(userRef, {
+        await safeSetDoc(userRef, {
           uid: user.uid,
           email: cleanEmail,
           displayName: cleanName,
           photoURL: safePhoto,
-          staffRole: isUserOwner(user) ? 'owner' : 'member',
+          staffRole: ownerFlag ? 'owner' : 'member',
           customRoleId: null,
           disabled: false,
           freeFireProfile,
@@ -1079,7 +1175,7 @@ export async function confirmExtractedPlayerProfile(params: {
           updatedByUid: user.uid,
         });
       } else {
-        await updateDoc(userRef, {
+        await safeUpdateDoc(userRef, {
           email: cleanEmail,
           displayName: cleanName,
           photoURL: safePhoto,
@@ -1093,7 +1189,7 @@ export async function confirmExtractedPlayerProfile(params: {
       handleFirestoreError(error, OperationType.WRITE, userPath);
     }
 
-    // Also queue a Pending Verification review item if none exists yet and player is not already on guild_members
+    // Also queue a Pending Verification review item (or update active request avatar/meta) if applicable
     let queued = false;
     try {
       const [existingByUid, existingByAccount, myRequestsSnap] = await Promise.all([
@@ -1103,25 +1199,49 @@ export async function confirmExtractedPlayerProfile(params: {
       ]);
 
       const alreadyMember = existingByUid.exists() || !existingByAccount.empty;
-      const hasActiveReq = myRequestsSnap.docs.some((d) => {
+      const activeReqDoc = myRequestsSnap.docs.find((d) => {
         const st = normalizeApplicationStatus(d.data().status);
         return st === 'pending' || st === 'under_review';
       });
 
-      if (!alreadyMember && !hasActiveReq) {
+      if (alreadyMember && ownerFlag) {
+        const memberId = existingByUid.exists() ? existingByUid.id : existingByAccount.docs[0].id;
+        await safeUpdateDoc(doc(db, 'guild_members', memberId), {
+          avatarUrl: storedAvatarUrl,
+          avatarCropMeta: cleanCropMeta,
+          bannerUrl: storedBannerUrl,
+          updatedAt: serverTimestamp(),
+          updatedByUid: user.uid,
+        });
+      }
+
+      if (activeReqDoc) {
+        await safeUpdateDoc(doc(db, 'guild_member_requests', activeReqDoc.id), {
+          avatarUrl: storedAvatarUrl,
+          avatarCropMeta: cleanCropMeta,
+          bannerUrl: storedBannerUrl,
+          updatedAt: serverTimestamp(),
+          updatedByUid: user.uid,
+        });
+      } else if (!alreadyMember) {
         const requestId = `req_${cleanUid}_${Date.now()}`;
         const reason =
-          'Extracted from Free Fire profile screenshot via Groq Vision AI (Pending independent UID verification).';
+          analysis.analysisProof === 'manual_override'
+            ? 'Submitted Free Fire profile with manual avatar crop (Pending independent UID verification).'
+            : 'Extracted from Free Fire profile screenshot via Groq Vision AI (Pending independent UID verification).';
         const nowEntry: ApplicationHistoryEntry = {
           status: 'pending',
-          action: 'Submitted AI Screenshot Profile',
+          action:
+            analysis.analysisProof === 'manual_override'
+              ? 'Submitted Manual Avatar Crop Profile'
+              : 'Submitted AI Screenshot Profile',
           actorEmail: user.email || 'member@primeflick.local',
           actorUid: user.uid,
           at: getPakistanTimeString(),
           note: `IGN: ${cleanIgn} · UID: ${cleanUid}${cleanLevel !== null ? ` · Lvl ${cleanLevel}` : ''}`,
         };
 
-        await setDoc(doc(db, 'guild_member_requests', requestId), {
+        await safeSetDoc(doc(db, 'guild_member_requests', requestId), {
           id: requestId,
           userUid: user.uid,
           userEmail: user.email || null,
@@ -1130,6 +1250,7 @@ export async function confirmExtractedPlayerProfile(params: {
           level: cleanLevel,
           totalGlory: 0,
           avatarUrl: storedAvatarUrl,
+          avatarCropMeta: cleanCropMeta,
           bannerUrl: storedBannerUrl,
           screenshotUrl: storedScreenshotUrl,
           verificationMethod: 'ai_screenshot',
@@ -1152,13 +1273,19 @@ export async function confirmExtractedPlayerProfile(params: {
       );
     }
 
-    return { uid: cleanUid, ign: cleanIgn, queued };
+    return {
+      uid: cleanUid,
+      ign: cleanIgn,
+      queued,
+      avatarUrl: storedAvatarUrl,
+      bannerUrl: storedBannerUrl,
+    };
   };
 
   return await withTimeout(
     executeConfirmation(),
-    15000,
-    'Saving profile timed out while waiting on Firebase. Please check your connection and try again.'
+    25000,
+    'Saving profile timed out while waiting on Firebase Storage/Firestore. Please check your connection and try again.'
   );
 }
 
@@ -1355,13 +1482,13 @@ export async function reprocessMySavedProfile(): Promise<{
   };
 
   if (userSnap.exists()) {
-    await updateDoc(userRef, {
+    await safeUpdateDoc(userRef, {
       freeFireProfile: updatedFreeFireProfile,
       updatedAt: serverTimestamp(),
       updatedByUid: user.uid,
     });
   } else {
-    await setDoc(userRef, {
+    await safeSetDoc(userRef, {
       uid: user.uid,
       email: (user.email || 'user@primeflick.local').trim().slice(0, 128),
       displayName: user.displayName ? user.displayName.trim().slice(0, 128) : null,
@@ -1386,7 +1513,7 @@ export async function reprocessMySavedProfile(): Promise<{
 
   if (memberDocId && memberDocData && canUpdateRoster) {
     try {
-      await updateDoc(doc(db, 'guild_members', memberDocId), {
+      await safeUpdateDoc(doc(db, 'guild_members', memberDocId), {
         avatarUrl: storedAvatarUrl,
         bannerUrl: storedBannerUrl,
         ign: cleanIgn,
@@ -1402,7 +1529,7 @@ export async function reprocessMySavedProfile(): Promise<{
   if (ownerFlag && !myReqSnap.empty) {
     for (const reqDoc of myReqSnap.docs) {
       try {
-        await updateDoc(doc(db, 'guild_member_requests', reqDoc.id), {
+        await safeUpdateDoc(doc(db, 'guild_member_requests', reqDoc.id), {
           avatarUrl: storedAvatarUrl,
           bannerUrl: storedBannerUrl,
           updatedAt: serverTimestamp(),
@@ -1549,7 +1676,7 @@ export async function registerVerifiedPlayer(params: {
       note: reason,
     };
 
-    await setDoc(doc(db, 'guild_member_requests', requestId), {
+    await safeSetDoc(doc(db, 'guild_member_requests', requestId), {
       id: requestId,
       userUid: user.uid,
       userEmail: user.email || null,
@@ -1558,6 +1685,7 @@ export async function registerVerifiedPlayer(params: {
       level: cleanLevel,
       totalGlory: 0,
       avatarUrl: storedAvatarUrl,
+      avatarCropMeta: mapAvatarCropMeta(analysis.avatarCropMeta || analysis.avatarBox),
       bannerUrl: storedBannerUrl,
       screenshotUrl: storedScreenshotUrl,
       verificationMethod: 'ai_screenshot',
@@ -1577,8 +1705,8 @@ export async function registerVerifiedPlayer(params: {
 
   return await withTimeout(
     executeRegistration(),
-    12000,
-    'Registration timed out after 12 seconds while waiting on network/Firebase. Please check your connection and try again.'
+    15000,
+    'Registration timed out after 15 seconds while waiting on network/Firebase. Please check your connection and try again.'
   );
 }
 
@@ -1589,9 +1717,17 @@ function buildHistoryArray(
   entry: ApplicationHistoryEntry
 ): ApplicationHistoryEntry[] {
   const prev = Array.isArray(existingHistory)
-    ? (existingHistory as ApplicationHistoryEntry[])
+    ? (existingHistory as ApplicationHistoryEntry[]).map((item) => cleanUndefined(item))
     : [];
-  return [...prev, entry].slice(-25);
+  const nextEntry: ApplicationHistoryEntry = {
+    status: entry.status,
+    action: entry.action,
+    actorEmail: entry.actorEmail,
+    actorUid: entry.actorUid,
+    at: entry.at,
+    ...(entry.note ? { note: entry.note } : {}),
+  };
+  return [...prev, nextEntry].slice(-25);
 }
 
 export async function markApplicationSeen(requestId: string): Promise<void> {
@@ -1613,7 +1749,7 @@ export async function markApplicationSeen(requestId: string): Promise<void> {
       actorUid: user.uid,
       at: getPakistanTimeString(),
     });
-    await updateDoc(reqRef, {
+    await safeUpdateDoc(reqRef, {
       seen: true,
       seenAt: serverTimestamp(),
       seenByUid: user.uid,
@@ -1656,6 +1792,15 @@ export async function saveApplicationChanges(input: {
   if (!cleanIgn) {
     throw new Error('Player IGN cannot be empty when saving.');
   }
+  if (input.level !== undefined && input.level !== null) {
+    if (!Number.isFinite(input.level) || input.level < 1 || input.level > 200) {
+      throw new Error('Player Level must be a valid number between 1 and 200.');
+    }
+  }
+  const cleanLevel =
+    typeof input.level === 'number' && Number.isFinite(input.level)
+      ? Math.round(input.level)
+      : null;
   const cleanNotes = input.notes ? input.notes.trim().slice(0, 500) : null;
   const cleanRole = normalizeRole(input.targetRole);
 
@@ -1680,18 +1825,18 @@ export async function saveApplicationChanges(input: {
       actorEmail: user.email || '',
       actorUid: user.uid,
       at: getPakistanTimeString(),
-      note: cleanNotes || undefined,
+      ...(cleanNotes ? { note: cleanNotes } : {}),
     });
 
     const updatePayload: Record<string, unknown> = {
       uid: cleanUid,
       ign: cleanIgn,
-      level: input.level,
+      level: cleanLevel,
       targetRole: cleanRole,
       notes: cleanNotes,
       status: nextStatus,
       seen: true,
-      seenAt: d.seenAt || serverTimestamp(),
+      seenAt: d.seenAt ?? serverTimestamp(),
       seenByUid: d.seenByUid || user.uid,
       history,
       updatedAt: serverTimestamp(),
@@ -1705,7 +1850,7 @@ export async function saveApplicationChanges(input: {
       updatePayload.bannerUrl = sanitizeSafeUrl(input.bannerUrl);
     }
 
-    await updateDoc(reqRef, updatePayload);
+    await safeUpdateDoc(reqRef, updatePayload);
 
     await logStaffActivity(
       'Saved Application Changes',
@@ -1716,7 +1861,9 @@ export async function saveApplicationChanges(input: {
   } catch (error) {
     if (
       error instanceof Error &&
-      (error.message.includes('cannot be') || error.message.includes('not found'))
+      (error.message.includes('cannot be') ||
+        error.message.includes('not found') ||
+        error.message.includes('must be'))
     ) {
       throw error;
     }
@@ -1755,7 +1902,7 @@ export async function approveGuildMemberRequest(
       throw new Error('This application has already been accepted.');
     }
 
-    const finalUid = sanitizeUid(overrides?.uid || d.uid);
+    const finalUid = sanitizeUid(overrides?.uid || d.uid || '');
     if (!isValidPlayerUid(finalUid)) {
       throw new Error('Valid Player UID (5–32 chars) is required before accepting.');
     }
@@ -1767,7 +1914,7 @@ export async function approveGuildMemberRequest(
       );
     }
 
-    const finalIgn = (overrides?.ign || d.ign).trim().slice(0, 64);
+    const finalIgn = (overrides?.ign || d.ign || '').trim().slice(0, 64);
     if (
       !finalIgn ||
       finalIgn.toLowerCase() === 'unable to detect' ||
@@ -1775,12 +1922,17 @@ export async function approveGuildMemberRequest(
     ) {
       throw new Error('Verified Player IGN is required before accepting.');
     }
-    const finalLevel = overrides?.level !== undefined ? overrides.level : d.level;
+    const rawLevel =
+      overrides?.level !== undefined ? overrides.level : d.level !== undefined ? d.level : null;
+    if (rawLevel !== null && (!Number.isFinite(rawLevel) || rawLevel < 1 || rawLevel > 200)) {
+      throw new Error('Player Level must be a valid number between 1 and 200.');
+    }
+    const finalLevel = typeof rawLevel === 'number' ? Math.round(rawLevel) : null;
     const finalRole = overrides?.role ? normalizeRole(overrides.role) : d.targetRole || 'Member';
     const finalAvatarUrl =
       overrides?.avatarUrl !== undefined
         ? sanitizeSafeUrl(overrides.avatarUrl)
-        : sanitizeSafeUrl(d.avatarUrl);
+        : sanitizeSafeUrl(d.avatarUrl ?? null);
     const finalBannerUrl =
       overrides?.bannerUrl !== undefined
         ? sanitizeSafeUrl(overrides.bannerUrl)
@@ -1805,12 +1957,12 @@ export async function approveGuildMemberRequest(
     const memberRef = doc(db, 'guild_members', finalUid);
     const batch = writeBatch(db);
 
-    batch.set(memberRef, {
+    cleanBatchSet(batch, memberRef, {
       uid: finalUid,
       userUid: d.userUid || null,
       ign: finalIgn,
       level: finalLevel,
-      totalGlory: d.totalGlory ?? 0,
+      totalGlory: typeof d.totalGlory === 'number' && Number.isFinite(d.totalGlory) ? d.totalGlory : 0,
       role: finalRole,
       avatarUrl: finalAvatarUrl,
       bannerUrl: finalBannerUrl,
@@ -1823,7 +1975,7 @@ export async function approveGuildMemberRequest(
       updatedByUid: user.uid,
     });
 
-    batch.update(reqRef, {
+    cleanBatchUpdate(batch, reqRef, {
       status: 'approved',
       uid: finalUid,
       ign: finalIgn,
@@ -1833,7 +1985,7 @@ export async function approveGuildMemberRequest(
       targetRole: finalRole,
       notes: finalNotes,
       seen: true,
-      seenAt: d.seenAt || serverTimestamp(),
+      seenAt: d.seenAt ?? serverTimestamp(),
       seenByUid: d.seenByUid || user.uid,
       decidedAt: serverTimestamp(),
       decidedByUid: user.uid,
@@ -1854,6 +2006,7 @@ export async function approveGuildMemberRequest(
       (error.message.includes('already') ||
         error.message.includes('Valid Player') ||
         error.message.includes('Verified Player') ||
+        error.message.includes('must be') ||
         error.message.includes('not found'))
     ) {
       throw error;
@@ -1893,14 +2046,14 @@ export async function rejectGuildMemberRequest(
       actorEmail: user.email || '',
       actorUid: user.uid,
       at: getPakistanTimeString(),
-      note: cleanNotes || undefined,
+      ...(cleanNotes ? { note: cleanNotes } : {}),
     });
 
-    await updateDoc(reqRef, {
+    await safeUpdateDoc(reqRef, {
       status: 'rejected',
       notes: cleanNotes,
       seen: true,
-      seenAt: d.seenAt || serverTimestamp(),
+      seenAt: d.seenAt ?? serverTimestamp(),
       seenByUid: d.seenByUid || user.uid,
       decidedAt: serverTimestamp(),
       decidedByUid: user.uid,
@@ -1964,7 +2117,7 @@ export async function cancelGuildMemberRequest(
       actorEmail: user.email || '',
       actorUid: user.uid,
       at: getPakistanTimeString(),
-      note: cleanNotes || undefined,
+      ...(cleanNotes ? { note: cleanNotes } : {}),
     });
 
     const payload: Record<string, unknown> = {
@@ -1979,11 +2132,11 @@ export async function cancelGuildMemberRequest(
     if (!isSelf) {
       payload.notes = cleanNotes;
       payload.seen = true;
-      payload.seenAt = d.seenAt || serverTimestamp();
+      payload.seenAt = d.seenAt ?? serverTimestamp();
       payload.seenByUid = d.seenByUid || user.uid;
     }
 
-    await updateDoc(reqRef, payload);
+    await safeUpdateDoc(reqRef, payload);
 
     if (!isSelf) {
       await logStaffActivity(
@@ -2056,9 +2209,9 @@ export async function saveRbacRoleOwner(input: {
     };
 
     if (existing.exists()) {
-      await updateDoc(roleRef, payload);
+      await safeUpdateDoc(roleRef, payload);
     } else {
-      await setDoc(roleRef, {
+      await safeSetDoc(roleRef, {
         ...payload,
         createdAt: serverTimestamp(),
       });
@@ -2135,7 +2288,7 @@ export async function updateUserRoleAndStatus(input: {
       payload.customRoleId = input.customRoleId || null;
     }
 
-    await updateDoc(userRef, payload);
+    await safeUpdateDoc(userRef, payload);
     await logStaffActivity(
       'Updated User Access',
       `Set ${existing.email} -> role: ${input.staffRole}${input.customRoleId ? ` (${input.customRoleId})` : ''}, disabled: ${input.disabled}.`,
@@ -2189,7 +2342,7 @@ export async function saveSiteDraftOwner(
   }
   const path = `site_config_draft/${PRIME_FLICK_GUILD_ID}`;
   try {
-    await setDoc(doc(db, 'site_config_draft', PRIME_FLICK_GUILD_ID), {
+    await safeSetDoc(doc(db, 'site_config_draft', PRIME_FLICK_GUILD_ID), {
       draft,
       history: history.slice(0, 12),
       updatedAt: serverTimestamp(),
@@ -2227,12 +2380,12 @@ export async function publishSiteConfigOwner(
   const nextHistory = [snapshotEntry, ...previousHistory].slice(0, 12);
 
   const batch = writeBatch(db);
-  batch.set(doc(db, 'site_config', PRIME_FLICK_GUILD_ID), {
+  cleanBatchSet(batch, doc(db, 'site_config', PRIME_FLICK_GUILD_ID), {
     ...publishedConfig,
     updatedAt: serverTimestamp(),
     updatedByUid: user.uid,
   });
-  batch.set(doc(db, 'site_config_draft', PRIME_FLICK_GUILD_ID), {
+  cleanBatchSet(batch, doc(db, 'site_config_draft', PRIME_FLICK_GUILD_ID), {
     draft: publishedConfig,
     history: nextHistory,
     updatedAt: serverTimestamp(),
@@ -2297,9 +2450,9 @@ export async function saveGuildSettingsOwner(input: {
     }
 
     if (existing.exists()) {
-      await updateDoc(ref, payload);
+      await safeUpdateDoc(ref, payload);
     } else {
-      await setDoc(ref, payload);
+      await safeSetDoc(ref, payload);
     }
     await logStaffActivity(
       'Updated Guild Info',
@@ -2378,9 +2531,9 @@ export async function upsertGuildMemberOwner(input: {
     };
 
     if (existing.exists()) {
-      await updateDoc(memberRef, data);
+      await safeUpdateDoc(memberRef, data);
     } else {
-      await setDoc(memberRef, {
+      await safeSetDoc(memberRef, {
         ...data,
         createdAt: serverTimestamp(),
       });
@@ -2420,7 +2573,7 @@ export async function saveLeaderboardChangesOwner(params: {
 
   for (const u of params.updates) {
     const cleanUid = sanitizeUid(u.uid);
-    batch.update(doc(db, 'guild_members', cleanUid), {
+    cleanBatchUpdate(batch, doc(db, 'guild_members', cleanUid), {
       totalGlory: u.totalGlory,
       updatedAt: serverTimestamp(),
       updatedByUid: user.uid,
@@ -2436,7 +2589,7 @@ export async function saveLeaderboardChangesOwner(params: {
     if (existing.exists()) {
       throw new Error(`Duplicate UID ${cleanUid} already exists in guild roster.`);
     }
-    batch.set(doc(db, 'guild_members', cleanUid), {
+    cleanBatchSet(batch, doc(db, 'guild_members', cleanUid), {
       uid: cleanUid,
       ign: add.ign.trim().slice(0, 64),
       level: add.level,
@@ -2456,7 +2609,8 @@ export async function saveLeaderboardChangesOwner(params: {
     batch.delete(doc(db, 'guild_members', sanitizeUid(uid)));
   }
 
-  batch.set(
+  cleanBatchSet(
+    batch,
     doc(db, 'guild_settings', PRIME_FLICK_GUILD_ID),
     {
       leaderboardLastUpdated: timeStr,
@@ -2514,7 +2668,7 @@ export async function appendOwnerChatRecord(
   if (safeImage) {
     payload.imageUrl = safeImage;
   }
-  await setDoc(doc(db, 'owner_chat', msgId), payload);
+  await safeSetDoc(doc(db, 'owner_chat', msgId), payload);
 }
 
 export interface OwnerChatImageAttachment {
@@ -2755,7 +2909,7 @@ export async function runDashboardHealthChecksOwner(): Promise<HealthProbeItem[]
     if (!conn.ok) throw new Error(conn.error || 'Firestore offline');
     if (user && ownerFlag) {
       await withTimeout(
-        setDoc(
+        safeSetDoc(
           doc(db, 'admins', user.uid),
           {
             uid: user.uid,

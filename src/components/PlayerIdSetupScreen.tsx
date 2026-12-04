@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { useGuild } from '../context/GuildContext';
 import { buildApiUrl, ensureBackendAvailable, parseApiJsonResponse } from '../lib/apiConfig';
+import { formatFirestoreErrorMessage } from '../lib/firestoreUtils';
 import { confirmExtractedPlayerProfile } from '../lib/guildService';
 import {
   cropBoxFromScreenshot,
@@ -55,10 +56,7 @@ export function PlayerIdSetupScreen() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const imageRef = useRef<HTMLImageElement | null>(null);
   const [manualCropModalOpen, setManualCropModalOpen] = useState(false);
-  const [dragStart, setDragStart] = useState<{ x: number; y: number } | null>(null);
-  const [dragBox, setDragBox] = useState<{ x: number; y: number; width: number; height: number } | null>(null);
 
   useEffect(() => {
     if (cooldownSec <= 0) return;
@@ -252,7 +250,7 @@ export function PlayerIdSetupScreen() {
       // Live Firestore subscription updates userProfile.freeFireProfile.onboardingCompleted -> enters PRIME FLICK dashboard
     } catch (err) {
       setErrorMsg(
-        err instanceof Error ? err.message : 'Unable to save your extracted profile. Please retry.'
+        formatFirestoreErrorMessage(err, 'Unable to save your extracted profile. Please retry.')
       );
     } finally {
       setSaving(false);
@@ -532,42 +530,33 @@ export function PlayerIdSetupScreen() {
           <ManualAvatarCropModal
             screenshotDataUrl={preparedScreenshot?.dataUrl || ''}
             isOpen={manualCropModalOpen && Boolean(preparedScreenshot)}
+            analysis={analysis}
             onClose={() => setManualCropModalOpen(false)}
-            onCropConfirmed={async (croppedAvatarUrl, box) => {
+            onCropConfirmed={async (croppedAvatarUrl, box, savedMeta) => {
               if (!preparedScreenshot) return;
               setCroppedAvatar(croppedAvatarUrl);
               if (!croppedBanner) {
                 const fallbackBanner = await cropBoxFromScreenshot(
                   preparedScreenshot.dataUrl,
-                  { x: 50, y: 10, width: 45, height: 15 },
-                  { maxW: 900, maxH: 300, square: false, maxChars: 145000 }
+                  analysis?.bannerBox || { x: 50, y: 10, width: 45, height: 15 },
+                  { maxW: 900, maxH: 300, square: false, maxChars: 145000, minPx: 4 }
                 );
                 if (fallbackBanner) setCroppedBanner(fallbackBanner);
               }
-              if (analysis) {
-                setAnalysis({
-                  ...analysis,
-                  avatarBox: box,
-                  bannerBox: analysis.bannerBox || { x: 50, y: 10, width: 45, height: 15 },
-                  certain: true,
-                  clarityReason: null,
-                });
-              } else {
-                setAnalysis({
-                  ign: 'Player',
-                  uid: '18505328513',
-                  level: null,
-                  avatarBox: box,
-                  bannerBox: { x: 50, y: 10, width: 45, height: 15 },
-                  otherDetails: null,
-                  isFreeFireProfile: true,
-                  clarityReason: null,
-                  certain: true,
-                  analysisProof: 'manual_override',
-                  issuedAt: Date.now(),
-                  modelUsed: 'manual-crop',
-                });
-              }
+              setAnalysis({
+                ign: savedMeta?.ign || analysis?.ign || null,
+                uid: savedMeta?.uid || analysis?.uid || null,
+                level: analysis?.level ?? null,
+                avatarBox: box,
+                bannerBox: analysis?.bannerBox || { x: 50, y: 10, width: 45, height: 15 },
+                otherDetails: analysis?.otherDetails ?? null,
+                isFreeFireProfile: true,
+                clarityReason: null,
+                certain: true,
+                analysisProof: 'manual_override',
+                issuedAt: Date.now(),
+                modelUsed: analysis?.modelUsed ? `${analysis.modelUsed}+manual` : 'manual-crop',
+              });
               setManualCropModalOpen(false);
             }}
           />

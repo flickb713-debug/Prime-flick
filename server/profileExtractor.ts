@@ -237,7 +237,7 @@ export async function cropValidatedRegionsWithSharp(
   const banH = Math.max(1, Math.min(dims.height - banTop, Math.round((bannerBox.height / 100) * dims.height)));
 
   let bannerOut: { buffer: Buffer; dataUrl: string; width: number; height: number } | null = null;
-  if (banW >= 60 && banH >= 20 && banW >= banH * 1.35) {
+  if (banW >= 45 && banH >= 16 && banW >= banH * 1.25) {
     const scale = Math.min(900 / banW, 300 / banH, 1.5);
     const outW = Math.max(80, Math.round(banW * scale));
     const outH = Math.max(24, Math.round(banH * scale));
@@ -480,7 +480,8 @@ export async function extractAndVerifyFreeFireProfile(params: {
     coarseBannerRaw,
     nicknameBox,
     stage1AvatarCheck.box,
-  ]);
+    coarseAvatarRaw,
+  ]) || { x: 32, y: 0, width: 68, height: 52 };
 
   if (roiBox) {
     const roiLeft = Math.max(0, Math.round((roiBox.x / 100) * dims.width));
@@ -496,6 +497,7 @@ export async function extractAndVerifyFreeFireProfile(params: {
 
     const roiUpscaleW = Math.min(1100, Math.max(760, roiW * 2));
     const roiUpscaleH = Math.max(120, Math.round((roiUpscaleW / roiW) * roiH));
+    const roiDims: ImageDimensions = { width: roiUpscaleW, height: roiUpscaleH };
     const roiPipeline = sharp(normBuf)
       .extract({ left: roiLeft, top: roiTop, width: roiW, height: roiH })
       .resize(roiUpscaleW, roiUpscaleH, { fit: 'fill', kernel: sharp.kernel.lanczos3 });
@@ -532,8 +534,8 @@ export async function extractAndVerifyFreeFireProfile(params: {
 
       activeModelUsed = stage2.modelUsed || activeModelUsed;
       const parsed2 = extractJsonFromModelText(stage2.content || '{}');
-      const subAvatar = parseRawBoundingBox(parsed2.avatarBox);
-      const subBanner = parseRawBoundingBox(parsed2.bannerBox);
+      const subAvatar = parseRawBoundingBox(parsed2.avatarBox, roiDims);
+      const subBanner = parseRawBoundingBox(parsed2.bannerBox, roiDims);
 
       const mappedBanner = subBanner ? mapSubBoxToOriginal(subBanner, roiBox) : null;
       const mappedAvatar = subAvatar ? mapSubBoxToOriginal(subAvatar, roiBox) : null;
@@ -575,6 +577,35 @@ export async function extractAndVerifyFreeFireProfile(params: {
     nicknameBox,
     bannerBox: finalBannerBox,
   });
+
+  // Fallback horizontal banner candidate near verified avatar or headerPanelBox if banner wasn't isolated separately
+  if (!finalBannerBox && finalAvatarVerified.valid && finalAvatarVerified.box) {
+    const av = finalAvatarVerified.box;
+    const headerFallback: BoundingBoxPercent | null =
+      headerPanelBox && headerPanelBox.width >= av.width * 1.4
+        ? {
+            x: headerPanelBox.x,
+            y: Math.max(0, Math.min(av.y, headerPanelBox.y)),
+            width: Math.min(55, headerPanelBox.width),
+            height: Math.min(26, Math.max(12, av.height * 1.35)),
+          }
+        : {
+            x: Math.max(0, av.x - 1),
+            y: Math.max(0, av.y - 1),
+            width: Math.min(45, Math.max(av.width * 3.2, 100 - av.x)),
+            height: Math.min(24, Math.max(10, av.height * 1.25)),
+          };
+    const fallbackBannerCheck = validateBannerBoxGeometry(
+      headerFallback,
+      dims,
+      finalAvatarVerified.box,
+      characterBox
+    );
+    if (fallbackBannerCheck.valid && fallbackBannerCheck.box) {
+      finalBannerBox = fallbackBannerCheck.box;
+    }
+  }
+
   const finalBannerVerified = validateBannerBoxGeometry(
     finalBannerBox,
     dims,
@@ -588,7 +619,7 @@ export async function extractAndVerifyFreeFireProfile(params: {
       uid: rawUid,
       level: rawLevel,
       avatarBox: null,
-      bannerBox: null,
+      bannerBox: finalBannerVerified.box || null,
       croppedAvatarDataUrl: null,
       croppedBannerDataUrl: null,
       avatarWidth: null,
@@ -611,7 +642,7 @@ export async function extractAndVerifyFreeFireProfile(params: {
       ign: rawIgn,
       uid: rawUid,
       level: rawLevel,
-      avatarBox: null,
+      avatarBox: finalAvatarVerified.box,
       bannerBox: null,
       croppedAvatarDataUrl: null,
       croppedBannerDataUrl: null,
@@ -624,7 +655,7 @@ export async function extractAndVerifyFreeFireProfile(params: {
       clarityReason:
         finalBannerVerified.reason ||
         bannerRejectReason ||
-        'Could not isolate the wide horizontal profile banner separately from the avatar. Please upload a clearer screenshot.',
+        'Could not isolate the wide horizontal profile banner separately from the avatar. Please select your avatar manually or upload a clearer screenshot.',
       certain: false,
       modelUsed: `${activeModelUsed}#v3`,
     };
@@ -642,14 +673,14 @@ export async function extractAndVerifyFreeFireProfile(params: {
       ign: rawIgn,
       uid: rawUid,
       level: rawLevel,
-      avatarBox: null,
-      bannerBox: null,
-      croppedAvatarDataUrl: null,
-      croppedBannerDataUrl: null,
-      avatarWidth: null,
-      avatarHeight: null,
-      bannerWidth: null,
-      bannerHeight: null,
+      avatarBox: finalAvatarVerified.box,
+      bannerBox: finalBannerVerified.box,
+      croppedAvatarDataUrl: crops.avatar?.dataUrl || null,
+      croppedBannerDataUrl: crops.banner?.dataUrl || null,
+      avatarWidth: crops.avatar?.width || null,
+      avatarHeight: crops.avatar?.height || null,
+      bannerWidth: crops.banner?.width || null,
+      bannerHeight: crops.banner?.height || null,
       otherDetails,
       isFreeFireProfile: true,
       clarityReason: !crops.avatar
@@ -728,8 +759,8 @@ export async function extractAndVerifyFreeFireProfile(params: {
       ign: rawIgn,
       uid: rawUid,
       level: rawLevel,
-      avatarBox: null,
-      bannerBox: null,
+      avatarBox: finalAvatarVerified.box,
+      bannerBox: finalBannerVerified.box,
       croppedAvatarDataUrl: null,
       croppedBannerDataUrl: null,
       avatarWidth: null,

@@ -2,12 +2,14 @@ import React, { useEffect, useState } from 'react';
 import {
   ClipboardList,
   Disc,
+  FileWarning,
   Home,
   Info,
   Loader2,
   LogIn,
   LogOut,
   MessageCircle,
+  MessageSquare,
   Moon,
   PanelLeftClose,
   ShieldCheck,
@@ -22,10 +24,12 @@ import { PRIME_FLICK_WHATSAPP_URL } from '../lib/guildService';
 import type { NavPage, SiteConfig } from '../types/guild';
 import { PrimeFlickEmblem } from './PrimeFlickLogo';
 
-const NAV_ICONS: Record<'home' | 'player' | 'leaderboard' | 'about', React.ComponentType<{ className?: string }>> = {
+const NAV_ICONS: Record<'home' | 'player' | 'leaderboard' | 'chat' | 'report' | 'about', React.ComponentType<{ className?: string }>> = {
   home: Home,
   player: Users,
   leaderboard: Trophy,
+  chat: MessageSquare,
+  report: FileWarning,
   about: Info,
 };
 
@@ -68,6 +72,7 @@ export function Sidebar({
     signInGoogle,
     requestSignOut,
     siteConfig: liveConfig,
+    unreadNotificationsCount,
   } = useGuild();
 
   const config = previewConfig || liveConfig;
@@ -199,12 +204,19 @@ export function Sidebar({
                     }
                     navigate(item.id);
                   }}
-                  className={`${navItemClass(currentActivePage === item.id)} ${
+                  className={`${navItemClass(currentActivePage === item.id)} justify-between ${
                     !item.visible && editorActive ? 'opacity-45' : ''
                   }`}
                 >
-                  <Icon className="w-4 h-4 shrink-0" />
-                  <span className="whitespace-nowrap">{item.label}</span>
+                  <span className="flex items-center gap-3 min-w-0">
+                    <Icon className="w-4 h-4 shrink-0" />
+                    <span className="whitespace-nowrap truncate">{item.label}</span>
+                  </span>
+                  {item.id === 'chat' && !embeddedPreview && unreadNotificationsCount > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-[#DC143C] text-white text-[10px] font-bold font-mono-tabular shrink-0">
+                      {unreadNotificationsCount > 9 ? '9+' : unreadNotificationsCount}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -250,8 +262,8 @@ export function Sidebar({
               <Disc className="w-4 h-4 shrink-0" />
               <span>Join Discord</span>
             </span>
-            <span className="text-[11px] font-mono-tabular text-zinc-400 dark:text-[#A1A1AA]">
-              Soon
+            <span className="text-[10px] font-mono-tabular text-zinc-400 dark:text-[#A1A1AA] shrink-0">
+              Coming Soon
             </span>
           </button>
         </nav>
@@ -268,6 +280,17 @@ export function Sidebar({
               {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
               <span>{theme === 'dark' ? 'Light Appearance' : 'Dark Appearance'}</span>
             </span>
+          </button>
+        )}
+
+        {user && !embeddedPreview && (
+          <button
+            type="button"
+            onClick={() => navigate('my_reports')}
+            className={navItemClass(currentActivePage === 'my_reports')}
+          >
+            <FileWarning className="w-4 h-4 shrink-0" style={{ color: accent }} />
+            <span className="whitespace-nowrap">My Reports</span>
           </button>
         )}
 

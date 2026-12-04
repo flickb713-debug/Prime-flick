@@ -568,7 +568,7 @@ CRITICAL RULES:
        "logoUrl"?: string|null, "emblemUrl"?: string|null, "heroBannerUrl"?: string|null,
        "hero"?: { "kickerText"?: string, "gameTag"?: string, "title"?: string, "description"?: string, "regionLabel"?: string, "showStatsGrid"?: boolean, "primaryButtonLabel"?: string, "primaryButtonLink"?: string, "secondaryButtonLabel"?: string, "secondaryButtonLink"?: string, "overlayOpacity"?: number },
        "community"?: { "whatsappTitle"?: string, "whatsappStatus"?: string, "whatsappDescription"?: string, "whatsappButtonLabel"?: string, "whatsappUrl"?: string, "discordTitle"?: string, "discordStatus"?: string, "discordDescription"?: string, "discordButtonLabel"?: string },
-       "navigationUpdates"?: Array<{ "id": "home"|"player"|"leaderboard"|"about", "label"?: string, "visible"?: boolean }>,
+       "navigationUpdates"?: Array<{ "id": "home"|"player"|"leaderboard"|"chat"|"report"|"about", "label"?: string, "visible"?: boolean }>,
        "footer"?: { "visible"?: boolean, "copyrightText"?: string, "secondaryText"?: string },
        "playersPage"?: { "title"?: string, "subtitle"?: string, "layout"?: "grid-3"|"grid-2"|"list", "showRoleFilter"?: boolean, "showGlory"?: boolean, "showLevel"?: boolean },
        "leaderboardPage"?: { "title"?: string, "subtitle"?: string, "highlightTopRank"?: boolean, "showUid"?: boolean, "showRole"?: boolean },

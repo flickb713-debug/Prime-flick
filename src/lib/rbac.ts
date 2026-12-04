@@ -17,6 +17,8 @@ export const EMPTY_PERMISSIONS: RolePermissionSet = {
   viewHealth: false,
   manageUsers: false,
   manageRoles: false,
+  manageReports: false,
+  moderateChat: false,
 };
 
 export const OWNER_PERMISSIONS: RolePermissionSet = {
@@ -31,6 +33,8 @@ export const OWNER_PERMISSIONS: RolePermissionSet = {
   viewHealth: true,
   manageUsers: true,
   manageRoles: true,
+  manageReports: true,
+  moderateChat: true,
 };
 
 export const BUILT_IN_ROLE_DEFAULTS: Record<
@@ -40,7 +44,7 @@ export const BUILT_IN_ROLE_DEFAULTS: Record<
   owner: {
     id: 'owner',
     name: 'Owner',
-    description: 'Full unrestricted control over PRIME FLICK, RBAC roles, users, Groq AI, and live site.',
+    description: 'Full unrestricted control over PRIME FLICK, RBAC roles, users, Groq AI, reports, chat, and live site.',
     baseRole: 'owner',
     isSystem: true,
     priority: 100,
@@ -49,7 +53,7 @@ export const BUILT_IN_ROLE_DEFAULTS: Record<
   admin: {
     id: 'admin',
     name: 'Admin',
-    description: 'Manages applications, roster, leaderboard, guild info, website, and non-admin staff.',
+    description: 'Manages applications, reports, chat moderation, roster, leaderboard, guild info, website, and non-admin staff.',
     baseRole: 'admin',
     isSystem: true,
     priority: 80,
@@ -65,12 +69,14 @@ export const BUILT_IN_ROLE_DEFAULTS: Record<
       viewHealth: true,
       manageUsers: true,
       manageRoles: false,
+      manageReports: true,
+      moderateChat: true,
     },
   },
   moderator: {
     id: 'moderator',
     name: 'Moderator',
-    description: 'Reviews, saves, accepts/rejects/cancels applications, and manages player status.',
+    description: 'Reviews applications, handles reports/feedback, moderates group chat, and manages player status.',
     baseRole: 'moderator',
     isSystem: true,
     priority: 50,
@@ -86,6 +92,8 @@ export const BUILT_IN_ROLE_DEFAULTS: Record<
       viewHealth: true,
       manageUsers: false,
       manageRoles: false,
+      manageReports: true,
+      moderateChat: true,
     },
   },
   staff: {
@@ -107,6 +115,8 @@ export const BUILT_IN_ROLE_DEFAULTS: Record<
       viewHealth: true,
       manageUsers: false,
       manageRoles: false,
+      manageReports: false,
+      moderateChat: false,
     },
   },
 };
@@ -151,6 +161,16 @@ export const PERMISSION_DESCRIPTIONS: Array<{
     key: 'manageWebsite',
     label: 'Edit Website & Appearance',
     description: 'Modify Visual Site Editor drafts, themes, and publish live changes.',
+  },
+  {
+    key: 'manageReports',
+    label: 'Manage Reports & Feedback',
+    description: 'Review user reports & feedback, inspect private evidence, reply, and change status.',
+  },
+  {
+    key: 'moderateChat',
+    label: 'Moderate Group Chat',
+    description: 'Delete/pin chat messages, mute users, review reported messages and moderation logs.',
   },
   {
     key: 'viewHealth',

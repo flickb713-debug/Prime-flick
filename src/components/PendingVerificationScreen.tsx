@@ -14,6 +14,7 @@ import {
 import { useGuild } from '../context/GuildContext';
 import { resolvePublicAssetUrl } from '../lib/apiConfig';
 import { cancelGuildMemberRequest } from '../lib/guildService';
+import { formatFirestoreErrorMessage } from '../lib/firestoreUtils';
 import { CrimsonParticlesCanvas } from './CrimsonParticlesCanvas';
 import { PrimeFlickEmblem } from './PrimeFlickLogo';
 
@@ -84,9 +85,10 @@ export function PendingVerificationScreen() {
       // Live Firestore subscription returns user directly to PlayerIdSetupScreen
     } catch (err) {
       setErrorMsg(
-        err instanceof Error
-          ? err.message
-          : 'Unable to cancel your verification request right now. Please retry.'
+        formatFirestoreErrorMessage(
+          err,
+          'Unable to cancel your verification request right now. Please retry.'
+        )
       );
     } finally {
       setCancelling(false);

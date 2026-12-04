@@ -31,10 +31,15 @@ import {
   subscribeSiteConfig,
   syncUserProfileOnSignIn,
 } from '../lib/guildService';
+import {
+  removeChatPresence,
+  subscribeMyChatNotifications,
+} from '../lib/reportChatService';
 import { EMPTY_PERMISSIONS, resolveEffectiveAccess } from '../lib/rbac';
 import type {
   ActivityLogEntry,
   AppUserProfile,
+  ChatNotificationRecord,
   GuildMember,
   GuildMemberRequest,
   GuildSettings,
@@ -137,6 +142,8 @@ interface GuildContextValue {
   guildMemberRequests: GuildMemberRequest[];
   ownerChatMessages: OwnerChatMessage[];
   activityLogs: ActivityLogEntry[];
+  myNotifications: ChatNotificationRecord[];
+  unreadNotificationsCount: number;
 }
 
 const GuildContext = createContext<GuildContextValue | null>(null);
@@ -190,6 +197,7 @@ export function GuildProvider({ children }: { children: React.ReactNode }) {
   const [guildMemberRequests, setGuildMemberRequests] = useState<GuildMemberRequest[]>([]);
   const [ownerChatMessages, setOwnerChatMessages] = useState<OwnerChatMessage[]>([]);
   const [activityLogs, setActivityLogs] = useState<ActivityLogEntry[]>([]);
+  const [myNotifications, setMyNotifications] = useState<ChatNotificationRecord[]>([]);
 
   const bootstrappedUidRef = useRef<string | null>(null);
   const reprocessedAttemptedUidRef = useRef<string | null>(null);
@@ -339,11 +347,25 @@ export function GuildProvider({ children }: { children: React.ReactNode }) {
       }
     );
 
+    const unsubNotifs = subscribeMyChatNotifications(
+      user.uid,
+      (list) => setMyNotifications(list),
+      (err) => {
+        console.warn('Notifications subscription notice:', err.message);
+      }
+    );
+
     return () => {
       unsubProfile();
       unsubMyRequests();
+      unsubNotifs();
     };
   }, [authReady, user]);
+
+  const unreadNotificationsCount = useMemo(
+    () => myNotifications.filter((n) => !n.read).length,
+    [myNotifications]
+  );
 
   const reprocessSavedProfileNow = async () => {
     if (!user || !user.emailVerified || reprocessingProfile) return;
@@ -620,6 +642,9 @@ export function GuildProvider({ children }: { children: React.ReactNode }) {
     setAuthError(null);
     setOwnerPermissionError(null);
     setSignOutConfirmOpen(false);
+    if (user?.uid) {
+      await removeChatPresence(user.uid);
+    }
     await signOut(auth);
     setIsOwner(false);
     setUserProfile(null);
@@ -627,9 +652,10 @@ export function GuildProvider({ children }: { children: React.ReactNode }) {
     setAllUsers([]);
     setGuildMemberRequests([]);
     setMyMemberRequests([]);
+    setMyNotifications([]);
     setOwnerChatMessages([]);
     setActivityLogs([]);
-    if (activePage === 'admin') {
+    if (activePage === 'admin' || activePage === 'my_reports') {
       setActivePage('home');
     }
   };
@@ -705,6 +731,8 @@ export function GuildProvider({ children }: { children: React.ReactNode }) {
         guildMemberRequests,
         ownerChatMessages,
         activityLogs,
+        myNotifications,
+        unreadNotificationsCount,
       }}
     >
       {children}

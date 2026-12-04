@@ -50,22 +50,34 @@ service cloud.firestore {
         && userProfile().staffRole in ['admin', 'moderator', 'staff'];
     }
 
+    function roleDocPerms(roleId) {
+      return get(/databases/$(database)/documents/rbac_roles/$(roleId)).data.permissions;
+    }
+
     function hasRoleDocPerm(perm) {
       return (
-        exists(/databases/$(database)/documents/rbac_roles/$(userProfile().staffRole))
-        && !(userProfile().customRoleId is string && userProfile().customRoleId.size() >= 1)
-        && get(/databases/$(database)/documents/rbac_roles/$(userProfile().staffRole)).data.permissions[perm] == true
+        !(userProfile().customRoleId is string && userProfile().customRoleId.size() >= 1)
+        && exists(/databases/$(database)/documents/rbac_roles/$(userProfile().staffRole))
+        && (
+          (perm in roleDocPerms(userProfile().staffRole) && roleDocPerms(userProfile().staffRole)[perm] == true)
+          || (!(perm in roleDocPerms(userProfile().staffRole))
+              && (
+                (userProfile().staffRole == 'admin' && perm in ['manageReports', 'moderateChat'])
+                || (userProfile().staffRole == 'moderator' && perm in ['manageReports', 'moderateChat'])
+              ))
+        )
       ) || (
         userProfile().customRoleId is string
         && userProfile().customRoleId.size() >= 1
         && exists(/databases/$(database)/documents/rbac_roles/$(userProfile().customRoleId))
-        && get(/databases/$(database)/documents/rbac_roles/$(userProfile().customRoleId)).data.permissions[perm] == true
+        && perm in roleDocPerms(userProfile().customRoleId)
+        && roleDocPerms(userProfile().customRoleId)[perm] == true
       ) || (
         !exists(/databases/$(database)/documents/rbac_roles/$(userProfile().staffRole))
         && !(userProfile().customRoleId is string && userProfile().customRoleId.size() >= 1)
         && (
-          (userProfile().staffRole == 'admin' && perm in ['accessPanel', 'reviewApplications', 'decideApplications', 'managePlayers', 'manageLeaderboard', 'manageGuildInfo', 'manageWebsite', 'viewHealth', 'manageUsers'])
-          || (userProfile().staffRole == 'moderator' && perm in ['accessPanel', 'reviewApplications', 'decideApplications', 'managePlayers', 'viewHealth'])
+          (userProfile().staffRole == 'admin' && perm in ['accessPanel', 'reviewApplications', 'decideApplications', 'managePlayers', 'manageLeaderboard', 'manageGuildInfo', 'manageWebsite', 'viewHealth', 'manageUsers', 'manageReports', 'moderateChat'])
+          || (userProfile().staffRole == 'moderator' && perm in ['accessPanel', 'reviewApplications', 'decideApplications', 'managePlayers', 'viewHealth', 'manageReports', 'moderateChat'])
           || (userProfile().staffRole == 'staff' && perm in ['accessPanel', 'reviewApplications', 'viewHealth'])
         )
       );
@@ -79,6 +91,10 @@ service cloud.firestore {
       return url is string && url.size() <= 500000 && url.matches('^(https://|data:image/|/src/assets/|/logos/).*');
     }
 
+    function isSafeHttpsUrl(url) {
+      return url is string && url.size() >= 8 && url.size() <= 2000 && url.matches('^https://.*');
+    }
+
     function isValidFreeFireOtherDetails(od) {
       return od is map
         && od.keys().hasOnly(['guildName', 'likes', 'rank', 'signature', 'extraInfo'])
@@ -89,14 +105,26 @@ service cloud.firestore {
         && (!('extraInfo' in od) || od.extraInfo == null || (od.extraInfo is string && od.extraInfo.size() <= 180));
     }
 
+    function isValidAvatarCropMeta(meta) {
+      return meta is map
+        && meta.keys().hasAll(['x', 'y', 'width', 'height'])
+        && meta.keys().hasOnly(['x', 'y', 'width', 'height', 'zoom'])
+        && (meta.x is int || meta.x is float) && meta.x >= 0 && meta.x <= 100
+        && (meta.y is int || meta.y is float) && meta.y >= 0 && meta.y <= 100
+        && (meta.width is int || meta.width is float) && meta.width > 0 && meta.width <= 100
+        && (meta.height is int || meta.height is float) && meta.height > 0 && meta.height <= 100
+        && (!('zoom' in meta) || meta.zoom == null || ((meta.zoom is int || meta.zoom is float) && meta.zoom >= 0.5 && meta.zoom <= 6));
+    }
+
     function isValidUserFreeFireProfile(ff) {
       return ff is map
         && ff.keys().hasAll(['uid', 'ign', 'verificationStatus', 'onboardingCompleted', 'extractedAt'])
-        && ff.keys().hasOnly(['uid', 'ign', 'level', 'avatarUrl', 'bannerUrl', 'screenshotUrl', 'otherDetails', 'verificationStatus', 'onboardingCompleted', 'modelUsed', 'extractedAt'])
+        && ff.keys().hasOnly(['uid', 'ign', 'level', 'avatarUrl', 'avatarCropMeta', 'bannerUrl', 'screenshotUrl', 'otherDetails', 'verificationStatus', 'onboardingCompleted', 'modelUsed', 'extractedAt'])
         && ff.uid is string && ff.uid.size() >= 5 && ff.uid.size() <= 32
         && ff.ign is string && ff.ign.size() >= 1 && ff.ign.size() <= 64
         && (!('level' in ff) || ff.level == null || ((ff.level is int || ff.level is float) && ff.level >= 1 && ff.level <= 200))
         && (!('avatarUrl' in ff) || ff.avatarUrl == null || isSafeMediaUrl(ff.avatarUrl))
+        && (!('avatarCropMeta' in ff) || ff.avatarCropMeta == null || isValidAvatarCropMeta(ff.avatarCropMeta))
         && (!('bannerUrl' in ff) || ff.bannerUrl == null || isSafeMediaUrl(ff.bannerUrl))
         && (!('screenshotUrl' in ff) || ff.screenshotUrl == null || isSafeMediaUrl(ff.screenshotUrl))
         && (!('otherDetails' in ff) || ff.otherDetails == null || isValidFreeFireOtherDetails(ff.otherDetails))
@@ -126,7 +154,7 @@ service cloud.firestore {
     function isValidRbacPermissions(perms) {
       return perms is map
         && perms.keys().hasAll(['accessPanel', 'reviewApplications', 'decideApplications', 'managePlayers', 'manageLeaderboard', 'manageGuildInfo', 'manageWebsite', 'useOwnerAi', 'viewHealth', 'manageUsers', 'manageRoles'])
-        && perms.keys().hasOnly(['accessPanel', 'reviewApplications', 'decideApplications', 'managePlayers', 'manageLeaderboard', 'manageGuildInfo', 'manageWebsite', 'useOwnerAi', 'viewHealth', 'manageUsers', 'manageRoles'])
+        && perms.keys().hasOnly(['accessPanel', 'reviewApplications', 'decideApplications', 'managePlayers', 'manageLeaderboard', 'manageGuildInfo', 'manageWebsite', 'useOwnerAi', 'viewHealth', 'manageUsers', 'manageRoles', 'manageReports', 'moderateChat'])
         && perms.accessPanel is bool
         && perms.reviewApplications is bool
         && perms.decideApplications is bool
@@ -137,7 +165,9 @@ service cloud.firestore {
         && perms.useOwnerAi is bool
         && perms.viewHealth is bool
         && perms.manageUsers is bool
-        && perms.manageRoles is bool;
+        && perms.manageRoles is bool
+        && (!('manageReports' in perms) || perms.manageReports is bool)
+        && (!('moderateChat' in perms) || perms.moderateChat is bool);
     }
 
     function isValidRbacRole(data, roleId) {
@@ -160,7 +190,7 @@ service cloud.firestore {
       return isValidId(memberUid)
         && memberUid.size() >= 5 && memberUid.size() <= 32
         && data.keys().hasAll(['uid', 'ign', 'role', 'status', 'verified', 'updatedAt', 'updatedByUid'])
-        && data.keys().hasOnly(['uid', 'ign', 'level', 'totalGlory', 'role', 'avatarUrl', 'bannerUrl', 'screenshotUrl', 'characterName', 'status', 'verified', 'userUid', 'createdAt', 'updatedAt', 'updatedByUid'])
+        && data.keys().hasOnly(['uid', 'ign', 'level', 'totalGlory', 'role', 'avatarUrl', 'avatarCropMeta', 'bannerUrl', 'screenshotUrl', 'characterName', 'status', 'verified', 'userUid', 'createdAt', 'updatedAt', 'updatedByUid'])
         && data.uid == memberUid
         && data.ign is string && data.ign.size() >= 1 && data.ign.size() <= 64
         && data.role in ['Leader', 'Acting Leader', 'Officer', 'Elder', 'Member']
@@ -171,6 +201,7 @@ service cloud.firestore {
         && (!('level' in data) || data.level == null || data.level is int || data.level is float)
         && (!('totalGlory' in data) || data.totalGlory == null || data.totalGlory is int || data.totalGlory is float)
         && (!('avatarUrl' in data) || data.avatarUrl == null || isSafeMediaUrl(data.avatarUrl))
+        && (!('avatarCropMeta' in data) || data.avatarCropMeta == null || isValidAvatarCropMeta(data.avatarCropMeta))
         && (!('bannerUrl' in data) || data.bannerUrl == null || isSafeMediaUrl(data.bannerUrl))
         && (!('screenshotUrl' in data) || data.screenshotUrl == null || isSafeMediaUrl(data.screenshotUrl))
         && (!('userUid' in data) || data.userUid == null || (data.userUid is string && data.userUid.size() <= 128))
@@ -180,7 +211,7 @@ service cloud.firestore {
     function isValidMemberRequestCreate(data, reqId) {
       return isValidId(reqId)
         && data.keys().hasAll(['id', 'userUid', 'uid', 'ign', 'status', 'createdAt'])
-        && data.keys().hasOnly(['id', 'userUid', 'userEmail', 'uid', 'ign', 'level', 'totalGlory', 'avatarUrl', 'bannerUrl', 'screenshotUrl', 'verificationMethod', 'reason', 'notes', 'targetRole', 'status', 'seen', 'history', 'createdAt', 'updatedAt', 'updatedByUid'])
+        && data.keys().hasOnly(['id', 'userUid', 'userEmail', 'uid', 'ign', 'level', 'totalGlory', 'avatarUrl', 'avatarCropMeta', 'bannerUrl', 'screenshotUrl', 'verificationMethod', 'reason', 'notes', 'targetRole', 'status', 'seen', 'history', 'createdAt', 'updatedAt', 'updatedByUid'])
         && data.id == reqId
         && data.userUid == request.auth.uid
         && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 32
@@ -191,6 +222,7 @@ service cloud.firestore {
         && (!('seen' in data) || data.seen == false)
         && (!('level' in data) || data.level == null || data.level is int || data.level is float)
         && (!('avatarUrl' in data) || data.avatarUrl == null || isSafeMediaUrl(data.avatarUrl))
+        && (!('avatarCropMeta' in data) || data.avatarCropMeta == null || isValidAvatarCropMeta(data.avatarCropMeta))
         && (!('bannerUrl' in data) || data.bannerUrl == null || isSafeMediaUrl(data.bannerUrl))
         && (!('screenshotUrl' in data) || data.screenshotUrl == null || isSafeMediaUrl(data.screenshotUrl))
         && (!('verificationMethod' in data) || data.verificationMethod == null || data.verificationMethod in ['manual_screenshot', 'ai_screenshot'])
@@ -205,7 +237,7 @@ service cloud.firestore {
     function isValidMemberRequestUpdate(data, reqId) {
       return isValidId(reqId)
         && data.keys().hasAll(['id', 'userUid', 'uid', 'ign', 'status', 'createdAt'])
-        && data.keys().hasOnly(['id', 'userUid', 'userEmail', 'uid', 'ign', 'level', 'totalGlory', 'avatarUrl', 'bannerUrl', 'screenshotUrl', 'verificationMethod', 'reason', 'notes', 'targetRole', 'status', 'seen', 'seenAt', 'seenByUid', 'decidedAt', 'decidedByUid', 'history', 'createdAt', 'updatedAt', 'updatedByUid'])
+        && data.keys().hasOnly(['id', 'userUid', 'userEmail', 'uid', 'ign', 'level', 'totalGlory', 'avatarUrl', 'avatarCropMeta', 'bannerUrl', 'screenshotUrl', 'verificationMethod', 'reason', 'notes', 'targetRole', 'status', 'seen', 'seenAt', 'seenByUid', 'decidedAt', 'decidedByUid', 'history', 'createdAt', 'updatedAt', 'updatedByUid'])
         && data.id == reqId
         && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 32
         && data.ign is string && data.ign.size() >= 1 && data.ign.size() <= 64
@@ -217,6 +249,7 @@ service cloud.firestore {
         && (!('updatedAt' in data) || data.updatedAt == request.time)
         && (!('level' in data) || data.level == null || data.level is int || data.level is float)
         && (!('avatarUrl' in data) || data.avatarUrl == null || isSafeMediaUrl(data.avatarUrl))
+        && (!('avatarCropMeta' in data) || data.avatarCropMeta == null || isValidAvatarCropMeta(data.avatarCropMeta))
         && (!('bannerUrl' in data) || data.bannerUrl == null || isSafeMediaUrl(data.bannerUrl))
         && (!('screenshotUrl' in data) || data.screenshotUrl == null || isSafeMediaUrl(data.screenshotUrl))
         && (!('verificationMethod' in data) || data.verificationMethod == null || data.verificationMethod in ['manual_screenshot', 'ai_screenshot'])
@@ -252,6 +285,238 @@ service cloud.firestore {
         && data.createdAt == request.time
         && (!('imageUrl' in data) || data.imageUrl == null || (data.imageUrl is string && data.imageUrl.size() <= 250000 && data.imageUrl.matches('^data:image/(jpeg|png|webp);base64,.*')));
     }
+
+    // --- Report Center & Feedback Validators ---
+
+    function isValidWebsiteReportPayload(data, reportId) {
+      return isValidId(reportId)
+        && data.keys().hasAll(['id', 'reporterUid', 'reporterName', 'category', 'isPlayerRelated', 'title', 'description', 'status', 'priority', 'attachments', 'createdAt', 'updatedAt', 'updatedByUid'])
+        && data.keys().hasOnly(['id', 'reporterUid', 'reporterEmail', 'reporterName', 'reporterPlayerUid', 'category', 'isPlayerRelated', 'reportedPlayerName', 'reportedPlayerUid', 'title', 'description', 'evidenceDetails', 'attachments', 'status', 'priority', 'assignedToUid', 'assignedToName', 'adminNotes', 'adminReply', 'repliedAt', 'repliedByUid', 'userFollowUp', 'userFollowUpAt', 'aiAnalysis', 'createdAt', 'updatedAt', 'updatedByUid'])
+        && data.id == reportId
+        && data.reporterUid is string && data.reporterUid.size() >= 1 && data.reporterUid.size() <= 128
+        && data.reporterName is string && data.reporterName.size() >= 1 && data.reporterName.size() <= 64
+        && (!('reporterEmail' in data) || data.reporterEmail == null || (data.reporterEmail is string && data.reporterEmail.size() <= 128))
+        && (!('reporterPlayerUid' in data) || data.reporterPlayerUid == null || (data.reporterPlayerUid is string && data.reporterPlayerUid.size() <= 32))
+        && data.category is string && data.category.size() >= 2 && data.category.size() <= 80
+        && data.isPlayerRelated is bool
+        && (!('reportedPlayerName' in data) || data.reportedPlayerName == null || (data.reportedPlayerName is string && data.reportedPlayerName.size() <= 64))
+        && (!('reportedPlayerUid' in data) || data.reportedPlayerUid == null || (data.reportedPlayerUid is string && data.reportedPlayerUid.size() <= 32))
+        && data.title is string && data.title.size() >= 3 && data.title.size() <= 150
+        && data.description is string && data.description.size() >= 5 && data.description.size() <= 3000
+        && (!('evidenceDetails' in data) || data.evidenceDetails == null || (data.evidenceDetails is string && data.evidenceDetails.size() <= 1000))
+        && data.attachments is list && data.attachments.size() <= 5
+        && data.status in ['pending', 'under_review', 'more_info_requested', 'resolved', 'rejected']
+        && data.priority in ['low', 'medium', 'high', 'critical']
+        && (!('assignedToUid' in data) || data.assignedToUid == null || (data.assignedToUid is string && data.assignedToUid.size() <= 128))
+        && (!('assignedToName' in data) || data.assignedToName == null || (data.assignedToName is string && data.assignedToName.size() <= 64))
+        && (!('adminNotes' in data) || data.adminNotes == null || (data.adminNotes is string && data.adminNotes.size() <= 1500))
+        && (!('adminReply' in data) || data.adminReply == null || (data.adminReply is string && data.adminReply.size() <= 1500))
+        && (!('repliedAt' in data) || data.repliedAt == null || (data.repliedAt is string && data.repliedAt.size() <= 64))
+        && (!('repliedByUid' in data) || data.repliedByUid == null || (data.repliedByUid is string && data.repliedByUid.size() <= 128))
+        && (!('userFollowUp' in data) || data.userFollowUp == null || (data.userFollowUp is string && data.userFollowUp.size() <= 1500))
+        && (!('userFollowUpAt' in data) || data.userFollowUpAt == null || (data.userFollowUpAt is string && data.userFollowUpAt.size() <= 64))
+        && (!('aiAnalysis' in data) || data.aiAnalysis == null || data.aiAnalysis is map)
+        && data.updatedAt == request.time
+        && data.updatedByUid == request.auth.uid;
+    }
+
+    function isValidWebsiteFeedbackPayload(data, feedbackId) {
+      return isValidId(feedbackId)
+        && data.keys().hasAll(['id', 'userUid', 'userName', 'category', 'title', 'message', 'status', 'createdAt', 'updatedAt', 'updatedByUid'])
+        && data.keys().hasOnly(['id', 'userUid', 'userEmail', 'userName', 'category', 'title', 'message', 'attachmentUrl', 'attachmentName', 'status', 'assignedToUid', 'assignedToName', 'adminNotes', 'adminReply', 'repliedAt', 'repliedByUid', 'aiSummary', 'createdAt', 'updatedAt', 'updatedByUid'])
+        && data.id == feedbackId
+        && data.userUid is string && data.userUid.size() >= 1 && data.userUid.size() <= 128
+        && data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 64
+        && (!('userEmail' in data) || data.userEmail == null || (data.userEmail is string && data.userEmail.size() <= 128))
+        && data.category is string && data.category.size() >= 2 && data.category.size() <= 80
+        && data.title is string && data.title.size() >= 3 && data.title.size() <= 150
+        && data.message is string && data.message.size() >= 5 && data.message.size() <= 3000
+        && (!('attachmentUrl' in data) || data.attachmentUrl == null || isSafeHttpsUrl(data.attachmentUrl))
+        && (!('attachmentName' in data) || data.attachmentName == null || (data.attachmentName is string && data.attachmentName.size() <= 160))
+        && data.status in ['pending', 'under_review', 'more_info_requested', 'resolved', 'rejected']
+        && (!('assignedToUid' in data) || data.assignedToUid == null || (data.assignedToUid is string && data.assignedToUid.size() <= 128))
+        && (!('assignedToName' in data) || data.assignedToName == null || (data.assignedToName is string && data.assignedToName.size() <= 64))
+        && (!('adminNotes' in data) || data.adminNotes == null || (data.adminNotes is string && data.adminNotes.size() <= 1500))
+        && (!('adminReply' in data) || data.adminReply == null || (data.adminReply is string && data.adminReply.size() <= 1500))
+        && (!('repliedAt' in data) || data.repliedAt == null || (data.repliedAt is string && data.repliedAt.size() <= 64))
+        && (!('repliedByUid' in data) || data.repliedByUid == null || (data.repliedByUid is string && data.repliedByUid.size() <= 128))
+        && (!('aiSummary' in data) || data.aiSummary == null || (data.aiSummary is string && data.aiSummary.size() <= 1000))
+        && data.updatedAt == request.time
+        && data.updatedByUid == request.auth.uid;
+    }
+
+    // --- Group Chat, Presence, Mentions, Notifications & Moderation Validators ---
+
+    function userIsChatAllowed() {
+      return isOwner() || (
+        (
+          !exists(/databases/$(database)/documents/chat_settings/global)
+          || get(/databases/$(database)/documents/chat_settings/global).data.chatEnabled != false
+        ) && (
+          !exists(/databases/$(database)/documents/chat_user_settings/$(request.auth.uid))
+          || (
+            get(/databases/$(database)/documents/chat_user_settings/$(request.auth.uid)).data.chatBanned != true
+            && (
+              get(/databases/$(database)/documents/chat_user_settings/$(request.auth.uid)).data.muted != true
+              || (
+                get(/databases/$(database)/documents/chat_user_settings/$(request.auth.uid)).data.mutedUntilMs is int
+                && get(/databases/$(database)/documents/chat_user_settings/$(request.auth.uid)).data.mutedUntilMs <= request.time.toMillis()
+              )
+            )
+          )
+        )
+      );
+    }
+
+    function isValidGroupMessageCreate(data, messageId) {
+      return isValidId(messageId)
+        && data.keys().hasAll(['id', 'senderUid', 'senderName', 'senderRole', 'text', 'mentions', 'pinned', 'edited', 'deleted', 'createdAt', 'createdAtMs', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'senderUid', 'senderName', 'senderPlayerUid', 'senderAvatarUrl', 'senderRole', 'text', 'attachmentUrl', 'attachmentType', 'attachmentName', 'replyToMessageId', 'replyToSenderName', 'replyToSnippet', 'mentions', 'pinned', 'pinnedByUid', 'edited', 'editedAt', 'deleted', 'deletedByUid', 'createdAt', 'createdAtMs', 'updatedAt'])
+        && data.id == messageId
+        && data.senderUid == request.auth.uid
+        && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 64
+        && (!('senderPlayerUid' in data) || data.senderPlayerUid == null || (data.senderPlayerUid is string && data.senderPlayerUid.size() <= 32))
+        && (!('senderAvatarUrl' in data) || data.senderAvatarUrl == null || isSafeMediaUrl(data.senderAvatarUrl))
+        && data.senderRole is string && data.senderRole.size() >= 1 && data.senderRole.size() <= 32
+        && data.text is string && data.text.size() <= 2000
+        && (!('attachmentUrl' in data) || data.attachmentUrl == null || isSafeHttpsUrl(data.attachmentUrl))
+        && (!('attachmentType' in data) || data.attachmentType == null || data.attachmentType in ['image', 'video'])
+        && (!('attachmentName' in data) || data.attachmentName == null || (data.attachmentName is string && data.attachmentName.size() <= 160))
+        && (data.text.size() >= 1 || ('attachmentUrl' in data && data.attachmentUrl != null))
+        && (!('replyToMessageId' in data) || data.replyToMessageId == null || isValidId(data.replyToMessageId))
+        && (!('replyToSenderName' in data) || data.replyToSenderName == null || (data.replyToSenderName is string && data.replyToSenderName.size() <= 64))
+        && (!('replyToSnippet' in data) || data.replyToSnippet == null || (data.replyToSnippet is string && data.replyToSnippet.size() <= 200))
+        && data.mentions is list && data.mentions.size() <= 15
+        && data.pinned == false
+        && (!('pinnedByUid' in data) || data.pinnedByUid == null)
+        && data.edited == false
+        && (!('editedAt' in data) || data.editedAt == null)
+        && data.deleted == false
+        && (!('deletedByUid' in data) || data.deletedByUid == null)
+        && data.createdAt == request.time
+        && (data.createdAtMs is int || data.createdAtMs is float)
+        && data.updatedAt == request.time;
+    }
+
+    function isValidChatMention(data, mentionId) {
+      return isValidId(mentionId)
+        && data.keys().hasAll(['id', 'messageId', 'mentionedUid', 'mentionedName', 'senderUid', 'senderName', 'snippet', 'createdAt'])
+        && data.keys().hasOnly(['id', 'messageId', 'mentionedUid', 'mentionedName', 'senderUid', 'senderName', 'snippet', 'createdAt'])
+        && data.id == mentionId
+        && isValidId(data.messageId)
+        && isValidId(data.mentionedUid)
+        && data.mentionedName is string && data.mentionedName.size() >= 1 && data.mentionedName.size() <= 64
+        && data.senderUid == request.auth.uid
+        && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 64
+        && data.snippet is string && data.snippet.size() <= 240
+        && data.createdAt == request.time;
+    }
+
+    function isValidChatNotificationCreate(data, notifId) {
+      return isValidId(notifId)
+        && data.keys().hasAll(['id', 'recipientUid', 'type', 'title', 'body', 'senderUid', 'senderName', 'read', 'createdAt'])
+        && data.keys().hasOnly(['id', 'recipientUid', 'type', 'title', 'body', 'messageId', 'reportId', 'senderUid', 'senderName', 'read', 'createdAt'])
+        && data.id == notifId
+        && isValidId(data.recipientUid)
+        && data.type in ['mention', 'report_reply', 'chat_moderation']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.body is string && data.body.size() >= 1 && data.body.size() <= 300
+        && (!('messageId' in data) || data.messageId == null || isValidId(data.messageId))
+        && (!('reportId' in data) || data.reportId == null || isValidId(data.reportId))
+        && data.senderUid == request.auth.uid
+        && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 64
+        && data.read == false
+        && data.createdAt == request.time;
+    }
+
+    function isValidChatMessageReportCreate(data, reportId) {
+      return isValidId(reportId)
+        && data.keys().hasAll(['id', 'messageId', 'messageSenderUid', 'messageSenderName', 'messageText', 'reporterUid', 'reporterName', 'reason', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'messageId', 'messageSenderUid', 'messageSenderName', 'messageText', 'messageAttachmentUrl', 'reporterUid', 'reporterName', 'reason', 'details', 'status', 'adminNotes', 'reviewedByUid', 'createdAt', 'updatedAt'])
+        && data.id == reportId
+        && isValidId(data.messageId)
+        && isValidId(data.messageSenderUid)
+        && data.messageSenderName is string && data.messageSenderName.size() >= 1 && data.messageSenderName.size() <= 64
+        && data.messageText is string && data.messageText.size() <= 2000
+        && (!('messageAttachmentUrl' in data) || data.messageAttachmentUrl == null || isSafeHttpsUrl(data.messageAttachmentUrl))
+        && data.reporterUid == request.auth.uid
+        && data.reporterName is string && data.reporterName.size() >= 1 && data.reporterName.size() <= 64
+        && data.reason in ['Spam', 'Harassment', 'Abusive language', 'Impersonation', 'Inappropriate content', 'Other']
+        && (!('details' in data) || data.details == null || (data.details is string && data.details.size() <= 600))
+        && data.status == 'pending'
+        && (!('adminNotes' in data) || data.adminNotes == null)
+        && (!('reviewedByUid' in data) || data.reviewedByUid == null)
+        && data.createdAt == request.time
+        && data.updatedAt == request.time;
+    }
+
+    function isValidChatModerationLogCreate(data, logId) {
+      return isValidId(logId)
+        && data.keys().hasAll(['id', 'source', 'flagCategories', 'severity', 'aiReason', 'actionTaken', 'status', 'actorUid', 'createdAt'])
+        && data.keys().hasOnly(['id', 'source', 'messageId', 'targetUid', 'targetName', 'messageSnippet', 'flagCategories', 'severity', 'aiReason', 'actionTaken', 'status', 'actorUid', 'actorEmail', 'reviewedByUid', 'createdAt', 'updatedAt'])
+        && data.id == logId
+        && data.source in ['groq_ai', 'manual_moderator', 'word_filter']
+        && (!('messageId' in data) || data.messageId == null || isValidId(data.messageId))
+        && (!('targetUid' in data) || data.targetUid == null || isValidId(data.targetUid))
+        && (!('targetName' in data) || data.targetName == null || (data.targetName is string && data.targetName.size() <= 64))
+        && (!('messageSnippet' in data) || data.messageSnippet == null || (data.messageSnippet is string && data.messageSnippet.size() <= 500))
+        && data.flagCategories is list && data.flagCategories.size() <= 10
+        && data.severity in ['low', 'medium', 'high']
+        && data.aiReason is string && data.aiReason.size() >= 1 && data.aiReason.size() <= 600
+        && data.actionTaken is string && data.actionTaken.size() >= 1 && data.actionTaken.size() <= 200
+        && data.status in ['flagged', 'reviewed', 'dismissed', 'actioned']
+        && data.actorUid == request.auth.uid
+        && (!('actorEmail' in data) || data.actorEmail == null || (data.actorEmail is string && data.actorEmail.size() <= 128))
+        && (!('reviewedByUid' in data) || data.reviewedByUid == null || (data.reviewedByUid is string && data.reviewedByUid.size() <= 128))
+        && data.createdAt == request.time;
+    }
+
+    function isValidChatUserSetting(data, targetUid) {
+      return isValidId(targetUid)
+        && data.keys().hasAll(['uid', 'muted', 'chatBanned', 'mentionsMuted', 'compactMode', 'updatedAt', 'updatedByUid'])
+        && data.keys().hasOnly(['uid', 'displayName', 'muted', 'mutedUntilMs', 'chatBanned', 'moderationReason', 'mentionsMuted', 'compactMode', 'updatedAt', 'updatedByUid'])
+        && data.uid == targetUid
+        && (!('displayName' in data) || data.displayName == null || (data.displayName is string && data.displayName.size() <= 64))
+        && data.muted is bool
+        && (!('mutedUntilMs' in data) || data.mutedUntilMs == null || data.mutedUntilMs is int || data.mutedUntilMs is float)
+        && data.chatBanned is bool
+        && (!('moderationReason' in data) || data.moderationReason == null || (data.moderationReason is string && data.moderationReason.size() <= 300))
+        && data.mentionsMuted is bool
+        && data.compactMode is bool
+        && data.updatedAt == request.time
+        && data.updatedByUid == request.auth.uid;
+    }
+
+    function isValidChatGlobalSettings(data, settingId) {
+      return settingId == 'global'
+        && data.keys().hasAll(['id', 'chatEnabled', 'attachmentsEnabled', 'blockedWords', 'editWindowMinutes', 'allowModeratorsPin', 'allowModeratorsDelete', 'allowModeratorsMute', 'aiModerationEnabled', 'updatedAt', 'updatedByUid'])
+        && data.keys().hasOnly(['id', 'chatEnabled', 'attachmentsEnabled', 'blockedWords', 'editWindowMinutes', 'allowModeratorsPin', 'allowModeratorsDelete', 'allowModeratorsMute', 'aiModerationEnabled', 'welcomeBanner', 'updatedAt', 'updatedByUid'])
+        && data.id == 'global'
+        && data.chatEnabled is bool
+        && data.attachmentsEnabled is bool
+        && data.blockedWords is list && data.blockedWords.size() <= 100
+        && (data.editWindowMinutes is int || data.editWindowMinutes is float) && data.editWindowMinutes >= 1 && data.editWindowMinutes <= 1440
+        && data.allowModeratorsPin is bool
+        && data.allowModeratorsDelete is bool
+        && data.allowModeratorsMute is bool
+        && data.aiModerationEnabled is bool
+        && (!('welcomeBanner' in data) || data.welcomeBanner == null || (data.welcomeBanner is string && data.welcomeBanner.size() <= 300))
+        && data.updatedAt == request.time
+        && data.updatedByUid == request.auth.uid;
+    }
+
+    function isValidChatPresence(data, userUid) {
+      return isValidId(userUid)
+        && data.keys().hasAll(['uid', 'displayName', 'lastSeenAtMs', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'avatarUrl', 'lastSeenAtMs', 'updatedAt'])
+        && data.uid == userUid
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 64
+        && (!('avatarUrl' in data) || data.avatarUrl == null || isSafeMediaUrl(data.avatarUrl))
+        && (data.lastSeenAtMs is int || data.lastSeenAtMs is float)
+        && data.updatedAt == request.time;
+    }
+
+    // --- Collections ---
 
     match /guild_settings/{guildId} {
       allow read: if true;
@@ -297,7 +562,11 @@ service cloud.firestore {
           || (hasPermission('reviewApplications')
               && existing().status in ['pending', 'under_review']
               && incoming().status in ['pending', 'under_review']
-              && incoming().diff(existing()).affectedKeys().hasOnly(['uid', 'ign', 'level', 'avatarUrl', 'bannerUrl', 'targetRole', 'notes', 'status', 'seen', 'seenAt', 'seenByUid', 'history', 'updatedAt', 'updatedByUid']))
+              && incoming().diff(existing()).affectedKeys().hasOnly(['uid', 'ign', 'level', 'avatarUrl', 'avatarCropMeta', 'bannerUrl', 'targetRole', 'notes', 'status', 'seen', 'seenAt', 'seenByUid', 'history', 'updatedAt', 'updatedByUid']))
+          || (existing().userUid == request.auth.uid
+              && existing().status in ['pending', 'under_review']
+              && incoming().status == existing().status
+              && incoming().diff(existing()).affectedKeys().hasOnly(['avatarUrl', 'avatarCropMeta', 'bannerUrl', 'updatedAt', 'updatedByUid']))
           || (existing().userUid == request.auth.uid
               && existing().status in ['pending', 'under_review']
               && incoming().status == 'cancelled'
@@ -366,6 +635,179 @@ service cloud.firestore {
 
     match /admins/{adminUid} {
       allow read, write: if isOwner();
+    }
+
+    match /website_reports/{reportId} {
+      allow get: if isVerifiedUser() && isValidId(reportId) && (existing().reporterUid == request.auth.uid || hasPermission('manageReports') || hasPermission('reviewApplications'));
+      allow list: if hasPermission('manageReports') || hasPermission('reviewApplications') || (isVerifiedUser() && existing().reporterUid == request.auth.uid);
+      allow create: if isVerifiedUser()
+        && isValidWebsiteReportPayload(incoming(), reportId)
+        && incoming().reporterUid == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && (!('assignedToUid' in incoming()) || incoming().assignedToUid == null)
+        && (!('adminNotes' in incoming()) || incoming().adminNotes == null)
+        && (!('adminReply' in incoming()) || incoming().adminReply == null);
+      allow update: if isVerifiedUser()
+        && isValidWebsiteReportPayload(incoming(), reportId)
+        && incoming().id == existing().id
+        && incoming().reporterUid == existing().reporterUid
+        && incoming().createdAt == existing().createdAt
+        && (
+          isOwner()
+          || hasPermission('manageReports')
+          || (existing().reporterUid == request.auth.uid
+              && existing().status == 'more_info_requested'
+              && incoming().status == 'under_review'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['userFollowUp', 'userFollowUpAt', 'status', 'updatedAt', 'updatedByUid']))
+        );
+      allow delete: if isOwner();
+    }
+
+    match /website_feedback/{feedbackId} {
+      allow get: if isVerifiedUser() && isValidId(feedbackId) && (existing().userUid == request.auth.uid || hasPermission('manageReports') || hasPermission('reviewApplications'));
+      allow list: if hasPermission('manageReports') || hasPermission('reviewApplications') || (isVerifiedUser() && existing().userUid == request.auth.uid);
+      allow create: if isVerifiedUser()
+        && isValidWebsiteFeedbackPayload(incoming(), feedbackId)
+        && incoming().userUid == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && (!('assignedToUid' in incoming()) || incoming().assignedToUid == null)
+        && (!('adminNotes' in incoming()) || incoming().adminNotes == null)
+        && (!('adminReply' in incoming()) || incoming().adminReply == null);
+      allow update: if isVerifiedUser()
+        && isValidWebsiteFeedbackPayload(incoming(), feedbackId)
+        && incoming().id == existing().id
+        && incoming().userUid == existing().userUid
+        && incoming().createdAt == existing().createdAt
+        && (isOwner() || hasPermission('manageReports'));
+      allow delete: if isOwner();
+    }
+
+    match /group_messages/{messageId} {
+      allow read: if isVerifiedUser();
+      allow create: if isVerifiedUser() && userIsChatAllowed() && isValidGroupMessageCreate(incoming(), messageId);
+      allow update: if isVerifiedUser()
+        && incoming().id == existing().id
+        && incoming().senderUid == existing().senderUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().createdAtMs == existing().createdAtMs
+        && incoming().updatedAt == request.time
+        && (
+          isOwner()
+          || (hasPermission('moderateChat')
+              && incoming().diff(existing()).affectedKeys().hasOnly(['pinned', 'pinnedByUid', 'deleted', 'deletedByUid', 'text', 'attachmentUrl', 'attachmentType', 'attachmentName', 'updatedAt']))
+          || (existing().senderUid == request.auth.uid
+              && !existing().deleted
+              && incoming().deleted == false
+              && incoming().pinned == existing().pinned
+              && incoming().edited == true
+              && incoming().editedAt == request.time
+              && incoming().text is string && incoming().text.size() >= 1 && incoming().text.size() <= 2000
+              && request.time <= existing().createdAt + duration.value(15, 'm')
+              && incoming().diff(existing()).affectedKeys().hasOnly(['text', 'mentions', 'edited', 'editedAt', 'updatedAt']))
+          || (existing().senderUid == request.auth.uid
+              && incoming().deleted == true
+              && incoming().deletedByUid == request.auth.uid
+              && incoming().pinned == false
+              && incoming().attachmentUrl == null
+              && incoming().attachmentType == null
+              && incoming().diff(existing()).affectedKeys().hasOnly(['deleted', 'deletedByUid', 'pinned', 'pinnedByUid', 'text', 'attachmentUrl', 'attachmentType', 'attachmentName', 'updatedAt']))
+        );
+      allow delete: if isVerifiedUser() && (existing().senderUid == request.auth.uid || hasPermission('moderateChat'));
+    }
+
+    match /chat_mentions/{mentionId} {
+      allow get: if isVerifiedUser() && isValidId(mentionId) && (existing().mentionedUid == request.auth.uid || existing().senderUid == request.auth.uid || hasPermission('moderateChat'));
+      allow list: if hasPermission('moderateChat') || (isVerifiedUser() && existing().mentionedUid == request.auth.uid) || (isVerifiedUser() && existing().senderUid == request.auth.uid);
+      allow create: if isVerifiedUser() && isValidChatMention(incoming(), mentionId);
+      allow update: if false;
+      allow delete: if isOwner();
+    }
+
+    match /chat_notifications/{notificationId} {
+      allow get: if isVerifiedUser() && isValidId(notificationId) && (existing().recipientUid == request.auth.uid || hasPermission('moderateChat'));
+      allow list: if hasPermission('moderateChat') || (isVerifiedUser() && existing().recipientUid == request.auth.uid);
+      allow create: if isVerifiedUser() && isValidChatNotificationCreate(incoming(), notificationId);
+      allow update: if isVerifiedUser()
+        && existing().recipientUid == request.auth.uid
+        && incoming().read is bool
+        && incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+      allow delete: if isVerifiedUser() && (existing().recipientUid == request.auth.uid || isOwner());
+    }
+
+    match /chat_moderation_logs/{logId} {
+      allow get, list: if hasPermission('moderateChat');
+      allow create: if isVerifiedUser()
+        && isValidChatModerationLogCreate(incoming(), logId)
+        && (
+          isOwner()
+          || hasPermission('moderateChat')
+          || (incoming().source in ['groq_ai', 'word_filter']
+              && incoming().status == 'flagged'
+              && incoming().targetUid == request.auth.uid
+              && incoming().actionTaken == 'Flagged for Owner/Moderator Review')
+        );
+      allow update: if hasPermission('moderateChat')
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().status in ['flagged', 'reviewed', 'dismissed', 'actioned']
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'actionTaken', 'reviewedByUid', 'updatedAt']);
+      allow delete: if isOwner();
+    }
+
+    match /chat_user_settings/{targetUid} {
+      allow get: if isVerifiedUser() && isValidId(targetUid) && (request.auth.uid == targetUid || hasPermission('moderateChat'));
+      allow list: if hasPermission('moderateChat');
+      allow create: if isVerifiedUser()
+        && isValidChatUserSetting(incoming(), targetUid)
+        && (
+          hasPermission('moderateChat')
+          || (request.auth.uid == targetUid
+              && incoming().muted == false
+              && incoming().chatBanned == false
+              && (!('mutedUntilMs' in incoming()) || incoming().mutedUntilMs == null)
+              && (!('moderationReason' in incoming()) || incoming().moderationReason == null))
+        );
+      allow update: if isVerifiedUser()
+        && isValidChatUserSetting(incoming(), targetUid)
+        && incoming().uid == existing().uid
+        && (
+          hasPermission('moderateChat')
+          || (request.auth.uid == targetUid
+              && incoming().muted == existing().muted
+              && incoming().chatBanned == existing().chatBanned
+              && incoming().mutedUntilMs == existing().mutedUntilMs
+              && incoming().moderationReason == existing().moderationReason
+              && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'mentionsMuted', 'compactMode', 'updatedAt', 'updatedByUid']))
+        );
+      allow delete: if isOwner();
+    }
+
+    match /chat_settings/{settingId} {
+      allow read: if isVerifiedUser();
+      allow create, update: if (isOwner() || hasPermission('moderateChat')) && isValidChatGlobalSettings(incoming(), settingId);
+      allow delete: if false;
+    }
+
+    match /chat_message_reports/{msgReportId} {
+      allow get: if isVerifiedUser() && isValidId(msgReportId) && (existing().reporterUid == request.auth.uid || hasPermission('moderateChat') || hasPermission('manageReports'));
+      allow list: if hasPermission('moderateChat') || hasPermission('manageReports') || (isVerifiedUser() && existing().reporterUid == request.auth.uid);
+      allow create: if isVerifiedUser() && isValidChatMessageReportCreate(incoming(), msgReportId);
+      allow update: if (hasPermission('moderateChat') || hasPermission('manageReports'))
+        && incoming().id == existing().id
+        && incoming().reporterUid == existing().reporterUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().status in ['pending', 'reviewed', 'dismissed', 'actioned']
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNotes', 'reviewedByUid', 'updatedAt']);
+      allow delete: if isOwner();
+    }
+
+    match /chat_presence/{userUid} {
+      allow read: if isVerifiedUser();
+      allow create, update: if isVerifiedUser() && request.auth.uid == userUid && isValidChatPresence(incoming(), userUid);
+      allow delete: if isVerifiedUser() && (request.auth.uid == userUid || isOwner());
     }
   }
 }

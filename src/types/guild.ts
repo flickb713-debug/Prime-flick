@@ -1,4 +1,12 @@
-export type NavPage = 'home' | 'player' | 'leaderboard' | 'about' | 'admin';
+export type NavPage =
+  | 'home'
+  | 'player'
+  | 'leaderboard'
+  | 'chat'
+  | 'report'
+  | 'my_reports'
+  | 'about'
+  | 'admin';
 
 export type GuildRole = 'Leader' | 'Acting Leader' | 'Officer' | 'Elder' | 'Member';
 
@@ -23,6 +31,8 @@ export interface RolePermissionSet {
   viewHealth: boolean;
   manageUsers: boolean;
   manageRoles: boolean;
+  manageReports?: boolean;
+  moderateChat?: boolean;
 }
 
 export interface RbacRoleDefinition {
@@ -45,6 +55,14 @@ export interface ProfileBoundingBox {
   height: number;
 }
 
+export interface AvatarCropMeta {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  zoom?: number;
+}
+
 export interface FreeFireProfileOtherDetails {
   guildName?: string | null;
   likes?: number | null;
@@ -58,6 +76,7 @@ export interface UserFreeFireProfile {
   ign: string;
   level: number | null;
   avatarUrl: string | null;
+  avatarCropMeta?: AvatarCropMeta | null;
   bannerUrl: string | null;
   screenshotUrl: string | null;
   otherDetails?: FreeFireProfileOtherDetails | null;
@@ -115,6 +134,7 @@ export interface GuildMember {
   totalGlory: number | null;
   role: GuildRole;
   avatarUrl: string | null;
+  avatarCropMeta?: AvatarCropMeta | null;
   bannerUrl?: string | null;
   screenshotUrl?: string | null;
   characterName: string | null;
@@ -134,6 +154,7 @@ export interface GuildMemberRequest {
   level: number | null;
   totalGlory: number | null;
   avatarUrl: string | null;
+  avatarCropMeta?: AvatarCropMeta | null;
   bannerUrl?: string | null;
   screenshotUrl?: string | null;
   verificationMethod?: 'manual_screenshot' | 'ai_screenshot' | null;
@@ -197,7 +218,7 @@ export interface SiteBrandingConfig {
 }
 
 export interface SiteNavItem {
-  id: 'home' | 'player' | 'leaderboard' | 'about';
+  id: 'home' | 'player' | 'leaderboard' | 'chat' | 'report' | 'about';
   label: string;
   visible: boolean;
 }
@@ -327,6 +348,7 @@ export interface ProfileAnalysisResult {
   level: number | null;
   avatarBox: ProfileBoundingBox | null;
   bannerBox: ProfileBoundingBox | null;
+  avatarCropMeta?: AvatarCropMeta | null;
   croppedAvatarDataUrl?: string | null;
   croppedBannerDataUrl?: string | null;
   avatarWidth?: number | null;
@@ -387,4 +409,282 @@ export interface OwnerAiExecuteResponse {
   appliedChanges: OwnerAiDiffItem[];
   auditLogId?: string;
   error?: string;
+}
+
+// --- Report Center & Feedback System ---
+
+export const REPORT_CATEGORIES = [
+  'Player Report',
+  'Cheating / Hacking Report',
+  'Abusive Behaviour',
+  'Harassment / Bullying',
+  'Fake Player / Impersonation',
+  'Inappropriate Player Name',
+  'Guild Member Report',
+  'Guild Staff / Moderator Report',
+  'Guild Management Complaint',
+  'Leaderboard Error',
+  'Player Profile Error',
+  'Avatar / Profile Issue',
+  'Website Bug',
+  'Login / Authentication Problem',
+  'Owner Panel Problem',
+  'Security Issue',
+  'Other Report',
+] as const;
+
+export type ReportCategory = (typeof REPORT_CATEGORIES)[number];
+
+export const PLAYER_REQUIRED_REPORT_CATEGORIES: ReadonlySet<ReportCategory> = new Set([
+  'Player Report',
+  'Cheating / Hacking Report',
+  'Abusive Behaviour',
+  'Harassment / Bullying',
+  'Fake Player / Impersonation',
+  'Inappropriate Player Name',
+  'Guild Member Report',
+  'Player Profile Error',
+]);
+
+export const FEEDBACK_CATEGORIES = [
+  'Website Improvement',
+  'New Feature Suggestion',
+  'UI / Design Feedback',
+  'Player Experience',
+  'Guild Experience',
+  'Chat Feedback',
+  'General Feedback',
+  'Other Suggestion',
+] as const;
+
+export type FeedbackCategory = (typeof FEEDBACK_CATEGORIES)[number];
+
+export type ReportLifecycleStatus =
+  | 'pending'
+  | 'under_review'
+  | 'more_info_requested'
+  | 'resolved'
+  | 'rejected';
+
+export type ReportPriorityLevel = 'low' | 'medium' | 'high' | 'critical';
+
+export interface MediaAttachmentItem {
+  type: 'image' | 'video';
+  url: string;
+  name: string;
+  sizeBytes: number;
+  mimeType: string;
+}
+
+export interface ReportAiAnalysis {
+  aiCategory: string;
+  aiSummary: string;
+  prioritySuggestion: ReportPriorityLevel;
+  moderationWarning: string;
+  suggestedAction: string;
+  suggestedReply: string;
+  duplicateHints: string[];
+  analyzedAt: string;
+  modelUsed: string;
+}
+
+export interface WebsiteReportRecord {
+  id: string;
+  reporterUid: string;
+  reporterEmail: string | null;
+  reporterName: string;
+  reporterPlayerUid: string | null;
+  category: ReportCategory;
+  isPlayerRelated: boolean;
+  reportedPlayerName: string | null;
+  reportedPlayerUid: string | null;
+  title: string;
+  description: string;
+  evidenceDetails: string | null;
+  attachments: MediaAttachmentItem[];
+  status: ReportLifecycleStatus;
+  priority: ReportPriorityLevel;
+  assignedToUid: string | null;
+  assignedToName: string | null;
+  adminNotes: string | null;
+  adminReply: string | null;
+  repliedAt: string | null;
+  repliedByUid: string | null;
+  userFollowUp: string | null;
+  userFollowUpAt: string | null;
+  aiAnalysis: ReportAiAnalysis | null;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+  updatedByUid?: string;
+}
+
+export interface WebsiteFeedbackRecord {
+  id: string;
+  userUid: string;
+  userEmail: string | null;
+  userName: string;
+  category: FeedbackCategory;
+  title: string;
+  message: string;
+  attachmentUrl: string | null;
+  attachmentName: string | null;
+  status: ReportLifecycleStatus;
+  assignedToUid: string | null;
+  assignedToName: string | null;
+  adminNotes: string | null;
+  adminReply: string | null;
+  repliedAt: string | null;
+  repliedByUid: string | null;
+  aiSummary: string | null;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+  updatedByUid?: string;
+}
+
+// --- Real-Time Group Chat, Mentions, Notifications & Moderation ---
+
+export interface ChatMentionTarget {
+  uid: string;
+  displayName: string;
+}
+
+export interface GroupChatMessage {
+  id: string;
+  senderUid: string;
+  senderName: string;
+  senderPlayerUid: string | null;
+  senderAvatarUrl: string | null;
+  senderRole: string;
+  text: string;
+  attachmentUrl: string | null;
+  attachmentType: 'image' | 'video' | null;
+  attachmentName: string | null;
+  replyToMessageId: string | null;
+  replyToSenderName: string | null;
+  replyToSnippet: string | null;
+  mentions: ChatMentionTarget[];
+  pinned: boolean;
+  pinnedByUid: string | null;
+  edited: boolean;
+  editedAt?: unknown;
+  deleted: boolean;
+  deletedByUid: string | null;
+  createdAt?: unknown;
+  createdAtMs: number;
+  updatedAt?: unknown;
+}
+
+export interface ChatMentionRecord {
+  id: string;
+  messageId: string;
+  mentionedUid: string;
+  mentionedName: string;
+  senderUid: string;
+  senderName: string;
+  snippet: string;
+  createdAt?: unknown;
+}
+
+export interface ChatNotificationRecord {
+  id: string;
+  recipientUid: string;
+  type: 'mention' | 'report_reply' | 'chat_moderation';
+  title: string;
+  body: string;
+  messageId: string | null;
+  reportId: string | null;
+  senderUid: string;
+  senderName: string;
+  read: boolean;
+  createdAt?: unknown;
+}
+
+export type ChatMessageReportReason =
+  | 'Spam'
+  | 'Harassment'
+  | 'Abusive language'
+  | 'Impersonation'
+  | 'Inappropriate content'
+  | 'Other';
+
+export const CHAT_MESSAGE_REPORT_REASONS: readonly ChatMessageReportReason[] = [
+  'Spam',
+  'Harassment',
+  'Abusive language',
+  'Impersonation',
+  'Inappropriate content',
+  'Other',
+];
+
+export interface ChatMessageReportRecord {
+  id: string;
+  messageId: string;
+  messageSenderUid: string;
+  messageSenderName: string;
+  messageText: string;
+  messageAttachmentUrl: string | null;
+  reporterUid: string;
+  reporterName: string;
+  reason: ChatMessageReportReason;
+  details: string | null;
+  status: 'pending' | 'reviewed' | 'dismissed' | 'actioned';
+  adminNotes: string | null;
+  reviewedByUid: string | null;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface ChatModerationLogRecord {
+  id: string;
+  source: 'groq_ai' | 'manual_moderator' | 'word_filter';
+  messageId: string | null;
+  targetUid: string | null;
+  targetName: string | null;
+  messageSnippet: string | null;
+  flagCategories: string[];
+  severity: 'low' | 'medium' | 'high';
+  aiReason: string;
+  actionTaken: string;
+  status: 'flagged' | 'reviewed' | 'dismissed' | 'actioned';
+  actorUid: string;
+  actorEmail: string | null;
+  reviewedByUid: string | null;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface ChatUserSettingRecord {
+  uid: string;
+  displayName: string | null;
+  muted: boolean;
+  mutedUntilMs: number | null;
+  chatBanned: boolean;
+  moderationReason: string | null;
+  mentionsMuted: boolean;
+  compactMode: boolean;
+  updatedAt?: unknown;
+  updatedByUid?: string;
+}
+
+export interface ChatGlobalSettings {
+  id: 'global';
+  chatEnabled: boolean;
+  attachmentsEnabled: boolean;
+  blockedWords: string[];
+  editWindowMinutes: number;
+  allowModeratorsPin: boolean;
+  allowModeratorsDelete: boolean;
+  allowModeratorsMute: boolean;
+  aiModerationEnabled: boolean;
+  welcomeBanner: string | null;
+  updatedAt?: unknown;
+  updatedByUid?: string;
+}
+
+export interface ChatPresenceRecord {
+  uid: string;
+  displayName: string;
+  avatarUrl: string | null;
+  lastSeenAtMs: number;
+  updatedAt?: unknown;
 }

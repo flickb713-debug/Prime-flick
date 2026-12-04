@@ -37,7 +37,15 @@ export function SiteFooter({
     if (url.startsWith('#')) {
       e.preventDefault();
       const target = url.slice(1) as NavPage;
-      if (target === 'home' || target === 'player' || target === 'leaderboard' || target === 'about') {
+      if (
+        target === 'home' ||
+        target === 'player' ||
+        target === 'leaderboard' ||
+        target === 'chat' ||
+        target === 'report' ||
+        target === 'my_reports' ||
+        target === 'about'
+      ) {
         if (onNavigatePreview) {
           onNavigatePreview(target);
         } else {

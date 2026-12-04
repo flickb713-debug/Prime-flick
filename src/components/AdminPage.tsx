@@ -12,6 +12,7 @@ import {
   MessageSquare,
   Palette,
   Shield,
+  ShieldAlert,
   Trophy,
   UserCheck,
   UserCog,
@@ -22,6 +23,7 @@ import { useGuild } from '../context/GuildContext';
 import { OWNER_EMAIL } from '../lib/guildService';
 import { VisualSiteEditor } from './VisualSiteEditor';
 import { UnsavedLeaveConfirmModal } from './owner/ChangeReviewConfirmModal';
+import { ControlCenterView } from './owner/ControlCenterView';
 import { DashboardHealthView } from './owner/DashboardHealthView';
 import { GuildInfoEditView } from './owner/GuildInfoEditView';
 import { LeaderboardEditView } from './owner/LeaderboardEditView';
@@ -35,6 +37,7 @@ import { WebsiteAppearanceView } from './owner/WebsiteAppearanceView';
 type OwnerDestId =
   | 'back'
   | 'chat'
+  | 'control_center'
   | 'website_edit'
   | 'player_requests'
   | 'leaderboard_edit'
@@ -54,6 +57,7 @@ interface OwnerMenuItem {
 const OWNER_MENU_ITEMS: OwnerMenuItem[] = [
   { id: 'back', label: '← Back', icon: ArrowLeft },
   { id: 'chat', label: 'Chat with AI', icon: MessageSquare },
+  { id: 'control_center', label: 'PRIME FLICK Control Center', icon: ShieldAlert },
   { id: 'website_edit', label: 'Website Edit', icon: Edit3 },
   { id: 'player_requests', label: 'Applications Queue', icon: UserCheck },
   { id: 'leaderboard_edit', label: 'Leaderboard Edit', icon: Trophy },
@@ -100,6 +104,9 @@ export function AdminPage() {
     return OWNER_MENU_ITEMS.filter((item) => {
       if (item.id === 'back') return true;
       if (item.id === 'chat') return isOwner && permissions.useOwnerAi;
+      if (item.id === 'control_center') {
+        return isOwner || permissions.manageReports || permissions.moderateChat;
+      }
       if (item.id === 'website_edit' || item.id === 'website_appearance') {
         return isOwner || permissions.manageWebsite;
       }
@@ -402,6 +409,11 @@ export function AdminPage() {
 
         <div className="flex-1 p-4 sm:p-6">
           {currentDest === 'chat' && isOwner && <OwnerChatView />}
+
+          {currentDest === 'control_center' &&
+            (isOwner || permissions.manageReports || permissions.moderateChat) && (
+              <ControlCenterView onFeedback={setFeedback} />
+            )}
 
           {currentDest === 'website_edit' && (isOwner || permissions.manageWebsite) && (
             <VisualSiteEditor

@@ -46,8 +46,8 @@ try {
   auth = getAuth(app);
   try {
     storage = getStorage(app);
-    storage.maxUploadRetryTime = 3000;
-    storage.maxOperationRetryTime = 3000;
+    storage.maxUploadRetryTime = 15000;
+    storage.maxOperationRetryTime = 15000;
   } catch (storageErr) {
     console.warn('Firebase Storage initialization notice:', storageErr);
   }

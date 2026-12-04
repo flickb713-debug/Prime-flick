@@ -54,10 +54,12 @@ import type {
   SiteVersionSnapshot,
 } from '../types/guild';
 import { AboutPage } from './AboutPage';
+import { GroupChatPage } from './GroupChatPage';
 import { HomePage } from './HomePage';
 import { LeaderboardPage } from './LeaderboardPage';
 import { PlayerPage } from './PlayerPage';
 import { PrimeFlickWideLogo } from './PrimeFlickLogo';
+import { ReportCenterPage } from './ReportCenterPage';
 import { Sidebar } from './Sidebar';
 import { SiteFooter } from './SiteFooter';
 import { ChangeReviewConfirmModal } from './owner/ChangeReviewConfirmModal';
@@ -752,7 +754,7 @@ export function VisualSiteEditor({ initialTarget = null, onDirtyChange }: Visual
                 Preview Page Switch
               </div>
               <div className="grid grid-cols-2 gap-1.5">
-                {(['home', 'player', 'leaderboard', 'about'] as NavPage[]).map((pg) => (
+                {(['home', 'player', 'leaderboard', 'chat', 'report', 'about'] as NavPage[]).map((pg) => (
                   <button
                     key={pg}
                     type="button"
@@ -838,6 +840,8 @@ export function VisualSiteEditor({ initialTarget = null, onDirtyChange }: Visual
                     onSelectEditorTarget={handlePreviewTargetClick}
                   />
                 )}
+                {previewPage === 'chat' && <GroupChatPage />}
+                {previewPage === 'report' && <ReportCenterPage />}
                 {previewPage === 'about' && (
                   <AboutPage
                     previewConfig={draft}

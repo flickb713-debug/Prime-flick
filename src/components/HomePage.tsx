@@ -89,7 +89,15 @@ export function HomePage({
 
   const goPage = (link: string) => {
     const clean = link.replace(/^#/, '') as NavPage;
-    if (clean === 'home' || clean === 'player' || clean === 'leaderboard' || clean === 'about') {
+    if (
+      clean === 'home' ||
+      clean === 'player' ||
+      clean === 'leaderboard' ||
+      clean === 'chat' ||
+      clean === 'report' ||
+      clean === 'my_reports' ||
+      clean === 'about'
+    ) {
       if (onNavigatePreview) {
         onNavigatePreview(clean);
       } else {

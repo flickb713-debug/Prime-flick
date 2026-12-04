@@ -26,6 +26,7 @@ import {
   saveApplicationChanges,
   uploadImageAsset,
 } from '../../lib/guildService';
+import { formatFirestoreErrorMessage } from '../../lib/firestoreUtils';
 import type { ApplicationStatus, GuildMemberRequest, GuildRole } from '../../types/guild';
 import { ChangeReviewConfirmModal, type DiffFieldItem } from './ChangeReviewConfirmModal';
 
@@ -219,7 +220,7 @@ export function PlayerRequestsView({ onFeedback }: PlayerRequestsViewProps) {
     } catch (err) {
       onFeedback({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Unable to mark application as seen.',
+        text: formatFirestoreErrorMessage(err, 'Unable to mark application as seen.'),
       });
     } finally {
       setBusyId(null);
@@ -239,18 +240,32 @@ export function PlayerRequestsView({ onFeedback }: PlayerRequestsViewProps) {
       const url = await uploadImageAsset(
         dataUrl,
         field === 'avatarUrl' ? 'avatars' : 'banners',
-        req.uid || req.id
+        req.uid || req.id,
+        { requireStorage: true }
       );
       if (!url) throw new Error('Unable to prepare uploaded image.');
       updateField(req, field, url);
     } catch (err) {
       onFeedback({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Failed to attach image.',
+        text: formatFirestoreErrorMessage(err, 'Failed to attach image.'),
       });
     } finally {
       setUploadingKey(null);
     }
+  };
+
+  const parseValidatedLevel = (rawLevel: string): number | null => {
+    const trimmed = rawLevel.trim();
+    if (!trimmed) return null;
+    if (!/^\d+$/.test(trimmed)) {
+      throw new Error('Level must be a valid whole number between 1 and 200.');
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed) || parsed < 1 || parsed > 200) {
+      throw new Error('Level must be between 1 and 200.');
+    }
+    return parsed;
   };
 
   const handleSaveChanges = async (
@@ -261,12 +276,13 @@ export function PlayerRequestsView({ onFeedback }: PlayerRequestsViewProps) {
     setBusyId(req.id);
     onFeedback(null);
     try {
+      const parsedLevel = parseValidatedLevel(form.level);
       const targetStatus = forcedStatus || form.queueStatus;
       await saveApplicationChanges({
         requestId: req.id,
         uid: form.uid.trim(),
         ign: form.ign.trim(),
-        level: form.level.trim() ? Number(form.level.trim()) : null,
+        level: parsedLevel,
         targetRole: form.role,
         notes: form.notes.trim() || null,
         avatarUrl: form.avatarUrl.trim() || null,
@@ -284,7 +300,7 @@ export function PlayerRequestsView({ onFeedback }: PlayerRequestsViewProps) {
     } catch (err) {
       onFeedback({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Failed to save application changes.',
+        text: formatFirestoreErrorMessage(err, 'Failed to save application changes.'),
       });
     } finally {
       setBusyId(null);
@@ -299,10 +315,11 @@ export function PlayerRequestsView({ onFeedback }: PlayerRequestsViewProps) {
     onFeedback(null);
     try {
       if (pendingAction.type === 'accept') {
+        const parsedLevel = parseValidatedLevel(form.level);
         await approveGuildMemberRequest(req.id, {
           uid: form.uid.trim(),
           ign: form.ign.trim(),
-          level: form.level.trim() ? Number(form.level.trim()) : null,
+          level: parsedLevel,
           role: form.role,
           notes: form.notes.trim() || null,
           avatarUrl: form.avatarUrl.trim() || null,
@@ -332,7 +349,7 @@ export function PlayerRequestsView({ onFeedback }: PlayerRequestsViewProps) {
     } catch (err) {
       onFeedback({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Unable to process application action.',
+        text: formatFirestoreErrorMessage(err, 'Unable to process application action.'),
       });
     } finally {
       setBusyId(null);

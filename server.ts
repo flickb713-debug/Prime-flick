@@ -28,6 +28,15 @@ import {
   fetchValidatedStorageScreenshot,
   type ExtractedProfileOutcome,
 } from './server/profileExtractor.ts';
+import {
+  AttachmentValidationError,
+  analyzeReportWithGroq,
+  moderateChatMessageAdvisory,
+  queryReportsAssistantWithGroq,
+  summarizeReportedChatsWithGroq,
+  validateAttachmentMetadata,
+  verifyCallerPermission,
+} from './server/moderationAi.ts';
 
 dotenv.config();
 
@@ -272,7 +281,9 @@ async function startServer() {
       if (!groqApiKey) {
         res.status(503).json({
           success: false,
-          error: 'Groq API key (GROQ_API_KEY) is not configured in server secrets.',
+          code: 'GROQ_KEY_MISSING',
+          error:
+            'Groq API key (GROQ_API_KEY) is not configured in server secrets. Add GROQ_API_KEY to EthioDeploy environment secrets and restart the Node.js service.',
         });
         return;
       }
@@ -385,7 +396,9 @@ async function startServer() {
       if (!groqApiKey) {
         res.status(503).json({
           success: false,
-          error: 'Groq API key (GROQ_API_KEY) is not configured in server secrets.',
+          code: 'GROQ_KEY_MISSING',
+          error:
+            'Groq API key (GROQ_API_KEY) is not configured in server secrets. Add GROQ_API_KEY to EthioDeploy environment secrets and restart the Node.js service.',
         });
         return;
       }
@@ -616,7 +629,9 @@ async function startServer() {
       if (!groqApiKey) {
         res.status(503).json({
           success: false,
-          error: 'Groq API key (GROQ_API_KEY) is not configured in server secrets.',
+          code: 'GROQ_KEY_MISSING',
+          error:
+            'Groq API key (GROQ_API_KEY) is not configured in server secrets. Add GROQ_API_KEY to EthioDeploy environment secrets and restart the Node.js service.',
         });
         return;
       }
@@ -705,7 +720,9 @@ async function startServer() {
       if (!groqApiKey) {
         res.status(503).json({
           success: false,
-          error: 'Groq API key (GROQ_API_KEY) is not configured in server secrets.',
+          code: 'GROQ_KEY_MISSING',
+          error:
+            'Groq API key (GROQ_API_KEY) is not configured in server secrets. Add GROQ_API_KEY to EthioDeploy environment secrets and restart the Node.js service.',
         });
         return;
       }
@@ -828,7 +845,9 @@ async function startServer() {
       if (!groqApiKey) {
         res.status(503).json({
           success: false,
-          error: 'Groq API key (GROQ_API_KEY) is not configured in server secrets.',
+          code: 'GROQ_KEY_MISSING',
+          error:
+            'Groq API key (GROQ_API_KEY) is not configured in server secrets. Add GROQ_API_KEY to EthioDeploy environment secrets and restart the Node.js service.',
         });
         return;
       }
@@ -891,6 +910,363 @@ async function startServer() {
       res.status(status).json({
         success: false,
         error: err instanceof Error ? err.message : 'Groq test request failed.',
+      });
+    }
+  });
+
+  // --- Report Center & Feedback Attachment Validation ---
+  app.post('/api/reports/validate-attachment', async (req: Request, res: Response) => {
+    try {
+      await verifyFirebaseBearerToken(req.headers.authorization);
+    } catch (authErr) {
+      res.status(401).json({
+        success: false,
+        error: authErr instanceof Error ? authErr.message : 'Authentication required.',
+      });
+      return;
+    }
+
+    try {
+      const { fileName, mimeType, byteSize, headerHex, allowVideo } = req.body as {
+        fileName?: string;
+        mimeType?: string;
+        byteSize?: number;
+        headerHex?: string;
+        allowVideo?: boolean;
+      };
+      const result = validateAttachmentMetadata({
+        fileName: String(fileName || ''),
+        mimeType: String(mimeType || ''),
+        byteSize: Number(byteSize || 0),
+        headerHex: String(headerHex || ''),
+        allowVideo: allowVideo !== false,
+      });
+      res.json({ success: true, ...result });
+    } catch (err) {
+      const status = err instanceof AttachmentValidationError ? err.statusCode : 400;
+      res.status(status).json({
+        success: false,
+        error: err instanceof Error ? err.message : 'Attachment validation failed.',
+      });
+    }
+  });
+
+  // --- Groq AI Report Triage (Owner + manageReports Staff, Strictly Advisory) ---
+  app.post('/api/reports/ai-analyze', async (req: Request, res: Response) => {
+    let tokenPayload: VerifiedTokenPayload;
+    try {
+      tokenPayload = await verifyFirebaseBearerToken(req.headers.authorization);
+    } catch (authErr) {
+      res.status(401).json({
+        success: false,
+        error: authErr instanceof Error ? authErr.message : 'Authentication required.',
+      });
+      return;
+    }
+
+    const bearerToken = req.headers.authorization!.slice('Bearer '.length).trim();
+    const allowed = await verifyCallerPermission({
+      bearerToken,
+      uid: tokenPayload.sub,
+      email: tokenPayload.email,
+      requiredPerm: 'manageReports',
+    });
+    if (!allowed) {
+      res.status(403).json({
+        success: false,
+        error: 'Access denied. Owner or Report Moderator permission required.',
+      });
+      return;
+    }
+
+    try {
+      const groqApiKey = process.env.GROQ_API_KEY?.trim();
+      if (!groqApiKey) {
+        res.status(503).json({
+          success: false,
+          code: 'GROQ_KEY_MISSING',
+          error:
+            'Groq API key (GROQ_API_KEY) is not configured in server secrets. Add GROQ_API_KEY to EthioDeploy environment secrets and restart the Node.js service.',
+        });
+        return;
+      }
+
+      const { report, recentReportsSummary } = req.body as {
+        report?: {
+          category: string;
+          title: string;
+          description: string;
+          reportedPlayerName?: string | null;
+          reportedPlayerUid?: string | null;
+          evidenceDetails?: string | null;
+          attachmentCount?: number;
+        };
+        recentReportsSummary?: Array<{
+          id: string;
+          category: string;
+          title: string;
+          reportedPlayerUid?: string | null;
+          reportedPlayerName?: string | null;
+          status: string;
+        }>;
+      };
+
+      if (!report || !report.title || !report.description) {
+        res.status(400).json({ success: false, error: 'Missing report title or description.' });
+        return;
+      }
+
+      const analysis = await analyzeReportWithGroq({
+        groqApiKey,
+        report,
+        recentReportsSummary: Array.isArray(recentReportsSummary) ? recentReportsSummary : [],
+      });
+      res.json({ success: true, analysis });
+    } catch (err) {
+      const status = err instanceof GroqApiError ? err.statusCode : 500;
+      res.status(status).json({
+        success: false,
+        error: err instanceof Error ? err.message : 'Groq AI report triage failed.',
+      });
+    }
+  });
+
+  // --- Groq AI Report Search & Summary Assistant ---
+  app.post('/api/reports/ai-assistant', async (req: Request, res: Response) => {
+    let tokenPayload: VerifiedTokenPayload;
+    try {
+      tokenPayload = await verifyFirebaseBearerToken(req.headers.authorization);
+    } catch (authErr) {
+      res.status(401).json({
+        success: false,
+        error: authErr instanceof Error ? authErr.message : 'Authentication required.',
+      });
+      return;
+    }
+
+    const bearerToken = req.headers.authorization!.slice('Bearer '.length).trim();
+    const allowed = await verifyCallerPermission({
+      bearerToken,
+      uid: tokenPayload.sub,
+      email: tokenPayload.email,
+      requiredPerm: 'manageReports',
+    });
+    if (!allowed) {
+      res.status(403).json({
+        success: false,
+        error: 'Access denied. Owner or Report Moderator permission required.',
+      });
+      return;
+    }
+
+    try {
+      const groqApiKey = process.env.GROQ_API_KEY?.trim();
+      if (!groqApiKey) {
+        res.status(503).json({
+          success: false,
+          code: 'GROQ_KEY_MISSING',
+          error:
+            'Groq API key (GROQ_API_KEY) is not configured in server secrets. Add GROQ_API_KEY to EthioDeploy environment secrets and restart the Node.js service.',
+        });
+        return;
+      }
+
+      const { question, reports, feedback } = req.body as {
+        question?: string;
+        reports?: Array<{
+          id: string;
+          category: string;
+          title: string;
+          reportedPlayerName?: string | null;
+          reportedPlayerUid?: string | null;
+          status: string;
+          priority: string;
+          description: string;
+        }>;
+        feedback?: Array<{
+          id: string;
+          category: string;
+          title: string;
+          status: string;
+          message: string;
+        }>;
+      };
+
+      if (!question || !question.trim()) {
+        res.status(400).json({ success: false, error: 'Missing question.' });
+        return;
+      }
+
+      const result = await queryReportsAssistantWithGroq({
+        groqApiKey,
+        question: question.trim().slice(0, 600),
+        reports: Array.isArray(reports) ? reports : [],
+        feedback: Array.isArray(feedback) ? feedback : [],
+      });
+      res.json({ success: true, ...result });
+    } catch (err) {
+      const status = err instanceof GroqApiError ? err.statusCode : 500;
+      res.status(status).json({
+        success: false,
+        error: err instanceof Error ? err.message : 'Groq AI report assistant failed.',
+      });
+    }
+  });
+
+  // --- Group Chat Attachment Validation ---
+  app.post('/api/chat/validate-attachment', async (req: Request, res: Response) => {
+    try {
+      await verifyFirebaseBearerToken(req.headers.authorization);
+    } catch (authErr) {
+      res.status(401).json({
+        success: false,
+        error: authErr instanceof Error ? authErr.message : 'Authentication required.',
+      });
+      return;
+    }
+
+    try {
+      const { fileName, mimeType, byteSize, headerHex } = req.body as {
+        fileName?: string;
+        mimeType?: string;
+        byteSize?: number;
+        headerHex?: string;
+      };
+      const result = validateAttachmentMetadata({
+        fileName: String(fileName || ''),
+        mimeType: String(mimeType || ''),
+        byteSize: Number(byteSize || 0),
+        headerHex: String(headerHex || ''),
+        allowVideo: true,
+      });
+      res.json({ success: true, ...result });
+    } catch (err) {
+      const status = err instanceof AttachmentValidationError ? err.statusCode : 400;
+      res.status(status).json({
+        success: false,
+        error: err instanceof Error ? err.message : 'Chat attachment validation failed.',
+      });
+    }
+  });
+
+  // --- Group Chat Advisory Moderation Monitor (Flags only, never auto-punishes) ---
+  app.post('/api/chat/ai-moderate', async (req: Request, res: Response) => {
+    let tokenPayload: VerifiedTokenPayload;
+    try {
+      tokenPayload = await verifyFirebaseBearerToken(req.headers.authorization);
+    } catch (authErr) {
+      res.status(401).json({
+        success: false,
+        error: authErr instanceof Error ? authErr.message : 'Authentication required.',
+      });
+      return;
+    }
+
+    try {
+      const bearerToken = req.headers.authorization!.slice('Bearer '.length).trim();
+      const { messageId, senderName, text, recentTexts, blockedWords, aiModerationEnabled } =
+        req.body as {
+          messageId?: string;
+          senderName?: string;
+          text?: string;
+          recentTexts?: string[];
+          blockedWords?: string[];
+          aiModerationEnabled?: boolean;
+        };
+
+      const result = await moderateChatMessageAdvisory({
+        groqApiKey: process.env.GROQ_API_KEY?.trim(),
+        bearerToken,
+        messageId: String(messageId || ''),
+        senderUid: tokenPayload.sub,
+        senderEmail: tokenPayload.email,
+        senderName: String(senderName || 'Player'),
+        text: String(text || ''),
+        recentTexts: Array.isArray(recentTexts) ? recentTexts.slice(0, 6) : [],
+        blockedWords: Array.isArray(blockedWords) ? blockedWords.slice(0, 100) : [],
+        aiModerationEnabled: aiModerationEnabled !== false,
+      });
+
+      res.json({ success: true, ...result });
+    } catch (err) {
+      res.status(500).json({
+        success: false,
+        error: err instanceof Error ? err.message : 'Chat moderation check failed.',
+      });
+    }
+  });
+
+  // --- Groq AI Reported Chat Summarizer (Owner + moderateChat Staff) ---
+  app.post('/api/chat/ai-summarize', async (req: Request, res: Response) => {
+    let tokenPayload: VerifiedTokenPayload;
+    try {
+      tokenPayload = await verifyFirebaseBearerToken(req.headers.authorization);
+    } catch (authErr) {
+      res.status(401).json({
+        success: false,
+        error: authErr instanceof Error ? authErr.message : 'Authentication required.',
+      });
+      return;
+    }
+
+    const bearerToken = req.headers.authorization!.slice('Bearer '.length).trim();
+    const allowed = await verifyCallerPermission({
+      bearerToken,
+      uid: tokenPayload.sub,
+      email: tokenPayload.email,
+      requiredPerm: 'moderateChat',
+    });
+    if (!allowed) {
+      res.status(403).json({
+        success: false,
+        error: 'Access denied. Owner or Chat Moderator permission required.',
+      });
+      return;
+    }
+
+    try {
+      const groqApiKey = process.env.GROQ_API_KEY?.trim();
+      if (!groqApiKey) {
+        res.status(503).json({
+          success: false,
+          code: 'GROQ_KEY_MISSING',
+          error:
+            'Groq API key (GROQ_API_KEY) is not configured in server secrets. Add GROQ_API_KEY to EthioDeploy environment secrets and restart the Node.js service.',
+        });
+        return;
+      }
+
+      const { reportedMessages, moderationLogs } = req.body as {
+        reportedMessages?: Array<{
+          id: string;
+          messageSenderName: string;
+          reason: string;
+          messageText: string;
+          reporterName: string;
+          status: string;
+          details?: string | null;
+        }>;
+        moderationLogs?: Array<{
+          targetName?: string | null;
+          flagCategories: string[];
+          severity: string;
+          aiReason: string;
+          status: string;
+          messageSnippet?: string | null;
+        }>;
+      };
+
+      const result = await summarizeReportedChatsWithGroq({
+        groqApiKey,
+        reportedMessages: Array.isArray(reportedMessages) ? reportedMessages : [],
+        moderationLogs: Array.isArray(moderationLogs) ? moderationLogs : [],
+      });
+      res.json({ success: true, ...result });
+    } catch (err) {
+      const status = err instanceof GroqApiError ? err.statusCode : 500;
+      res.status(status).json({
+        success: false,
+        error: err instanceof Error ? err.message : 'Chat report summary failed.',
       });
     }
   });
