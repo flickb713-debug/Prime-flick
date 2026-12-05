@@ -4,4 +4,5 @@
     <string name="title_activity_main">PRIME FLICK</string>
     <string name="package_name">com.flickwebstudio.primeflick</string>
     <string name="custom_url_scheme">com.flickwebstudio.primeflick</string>
+    <string name="google_sign_in_server_client_id">104857056325-sljkqbgso4gv1eeakri8vodujsmbk4rb.apps.googleusercontent.com</string>
 </resources>
