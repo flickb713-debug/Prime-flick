@@ -178,7 +178,8 @@ export function PlayerIdSetupScreen() {
               maxW: 220,
               maxH: 220,
               square: true,
-              maxChars: 95000,
+              maxChars: 200000,
+              format: 'png',
             }),
         serverBannerCrop
           ? Promise.resolve(serverBannerCrop)
@@ -511,7 +512,17 @@ export function PlayerIdSetupScreen() {
                   className="min-h-[44px] px-4 rounded-xl bg-[#DC143C] hover:bg-[#b91032] text-xs font-bold uppercase tracking-wider text-white inline-flex items-center gap-2 cursor-pointer"
                 >
                   <RotateCcw className="w-4 h-4" />
-                  <span>Upload Clearer Screenshot</span>
+                  <span>Re-upload Screenshot</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={analyzing || cooldownSec > 0}
+                  onClick={() => void handleAnalyzeProfile()}
+                  className="min-h-[44px] px-4 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-xs font-bold uppercase tracking-wider text-white inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
+                >
+                  <Sparkles className="w-4 h-4 text-[#DC143C]" />
+                  <span>Analyze Again</span>
                 </button>
 
                 <button
@@ -561,15 +572,14 @@ export function PlayerIdSetupScreen() {
             }}
           />
 
-          {/* Step C: Two Separate Validated Previews (AVATAR + PROFILE BANNER) & Auto-Populated Fields */}
+          {/* Step C: Confirmation Screen — PLAYER PROFILE ANALYSIS */}
           {extractionReady && analysis && croppedAvatar && croppedBanner && (
             <div className="space-y-4">
-              {/* Mandatory Dual Preview Audit Panel before Firebase Save */}
               <div className="rounded-2xl bg-[#09090B] border border-zinc-800 p-4 sm:p-5 space-y-4 shadow-xl">
                 <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-zinc-800">
-                  <div className="inline-flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-emerald-400">
-                    <CheckCircle2 className="w-4 h-4" />
-                    <span>Both Extracted Previews Verified</span>
+                  <div className="inline-flex items-center gap-2 text-xs font-bold uppercase tracking-[0.14em] text-white">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                    <span>PLAYER PROFILE ANALYSIS</span>
                   </div>
                   <div className="px-2.5 py-1 rounded-lg bg-black/75 border border-amber-500/45 text-[10px] font-bold uppercase tracking-wider text-amber-300 inline-flex items-center gap-1.5">
                     <Clock className="w-3 h-3" />
@@ -577,94 +587,69 @@ export function PlayerIdSetupScreen() {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-[140px_1fr] gap-4 items-start">
-                  {/* Preview 1: AVATAR */}
+                {/* Extracted Square Avatar + Core Player Fields */}
+                <div className="grid grid-cols-1 sm:grid-cols-[140px_1fr] gap-4 items-center">
                   <div className="rounded-xl bg-[#121216] border border-zinc-800 p-3 flex flex-col items-center gap-2">
-                    <div className="w-full flex items-center justify-between text-[10px] font-mono uppercase tracking-wider text-zinc-300">
-                      <span className="font-bold text-white">AVATAR</span>
-                      <span className="text-emerald-400">OK</span>
-                    </div>
-                    <div className="w-24 h-24 aspect-square rounded-2xl overflow-hidden border-2 border-[#DC143C]/80 bg-black shadow-lg">
+                    <div className="w-28 h-28 aspect-square rounded-2xl overflow-hidden border-2 border-[#DC143C]/85 bg-black p-1 shadow-lg flex items-center justify-center">
                       <img
                         src={croppedAvatar}
-                        alt="AVATAR: Small square Free Fire profile icon"
-                        className="w-full h-full object-cover object-center"
+                        alt="Actual Free Fire Square Avatar"
+                        className="w-full h-full object-contain object-center"
                       />
                     </div>
                     <span className="text-[10px] text-center text-zinc-400 leading-tight">
-                      Small square icon beside nickname
+                      Profile Avatar
                     </span>
                   </div>
 
-                  {/* Preview 2: PROFILE BANNER */}
-                  <div className="rounded-xl bg-[#121216] border border-zinc-800 p-3 flex flex-col gap-2">
-                    <div className="flex items-center justify-between text-[10px] font-mono uppercase tracking-wider text-zinc-300">
-                      <span className="font-bold text-white">PROFILE BANNER</span>
-                      <span className="text-emerald-400">OK</span>
+                  <div className="space-y-2.5 text-xs">
+                    <div className="rounded-xl bg-[#141418] border border-zinc-800 px-3.5 py-2.5 flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-mono uppercase tracking-wider text-zinc-400">
+                        Player Name:
+                      </span>
+                      <span className="font-bold text-sm text-white truncate">
+                        {analysis.ign || 'Not detected'}
+                      </span>
                     </div>
-                    <div className="w-full min-h-[84px] max-h-32 rounded-xl overflow-hidden border border-zinc-700 bg-black flex items-center justify-center">
-                      <img
-                        src={croppedBanner}
-                        alt="PROFILE BANNER: Wide horizontal Free Fire profile banner"
-                        className="w-full h-full max-h-32 object-contain"
-                      />
+
+                    <div className="rounded-xl bg-[#141418] border border-zinc-800 px-3.5 py-2.5 flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-mono uppercase tracking-wider text-zinc-400">
+                        UID:
+                      </span>
+                      <span className="font-mono-tabular font-bold text-sm text-white truncate">
+                        {analysis.uid || 'Not detected'}
+                      </span>
                     </div>
-                    <span className="text-[10px] text-zinc-400 leading-tight">
-                      Wide horizontal nameplate banner (separate from avatar)
-                    </span>
+
+                    <div className="rounded-xl bg-[#141418] border border-zinc-800 px-3.5 py-2.5 flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-mono uppercase tracking-wider text-zinc-400">
+                        Level:
+                      </span>
+                      <span className="font-mono-tabular font-bold text-sm text-white">
+                        {analysis.level !== null ? analysis.level : 'Not detected'}
+                      </span>
+                    </div>
                   </div>
                 </div>
 
-                {/* Combined Profile Summary Header */}
-                <div className="pt-1 flex items-center gap-3.5">
-                  <div className="w-12 h-12 aspect-square rounded-xl overflow-hidden border border-[#DC143C]/70 bg-[#141418] shrink-0">
+                {/* Profile Nameplate Banner Preview */}
+                <div className="rounded-xl bg-[#121216] border border-zinc-800 p-3 flex flex-col gap-2">
+                  <div className="flex items-center justify-between text-[10px] font-mono uppercase tracking-wider text-zinc-300">
+                    <span className="font-bold text-white">PROFILE BANNER</span>
+                    <span className="text-emerald-400">OK</span>
+                  </div>
+                  <div className="w-full min-h-[72px] max-h-28 rounded-xl overflow-hidden border border-zinc-700 bg-black flex items-center justify-center">
                     <img
-                      src={croppedAvatar}
-                      alt={analysis.ign || 'Player avatar'}
-                      className="w-full h-full object-cover object-center"
+                      src={croppedBanner}
+                      alt="PROFILE BANNER: Wide horizontal Free Fire profile banner"
+                      className="w-full h-full max-h-28 object-contain"
                     />
                   </div>
-                  <div className="min-w-0">
-                    <h2 className="text-xl font-display font-bold text-white truncate">
-                      {analysis.ign}
-                    </h2>
-                    <div className="text-[11px] text-zinc-400">
-                      Confirm both previews above match your Free Fire profile before continuing
-                    </div>
-                  </div>
                 </div>
 
-                <div className="space-y-4">
-
-                  {/* Read-only Auto-Populated Fields — Always show "Not detected" if missing */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5 text-xs">
-                    <div className="rounded-xl bg-[#141418] border border-zinc-800 px-3.5 py-2.5">
-                      <div className="text-[10px] font-mono uppercase tracking-wider text-zinc-500">
-                        Nickname
-                      </div>
-                      <div className="mt-0.5 font-semibold text-white truncate">
-                        {analysis.ign || 'Not detected'}
-                      </div>
-                    </div>
-
-                    <div className="rounded-xl bg-[#141418] border border-zinc-800 px-3.5 py-2.5">
-                      <div className="text-[10px] font-mono uppercase tracking-wider text-zinc-500">
-                        Player UID
-                      </div>
-                      <div className="mt-0.5 font-mono-tabular font-bold text-white truncate">
-                        {analysis.uid || 'Not detected'}
-                      </div>
-                    </div>
-
-                    <div className="rounded-xl bg-[#141418] border border-zinc-800 px-3.5 py-2.5">
-                      <div className="text-[10px] font-mono uppercase tracking-wider text-zinc-500">
-                        Level
-                      </div>
-                      <div className="mt-0.5 font-mono-tabular font-semibold text-white">
-                        {analysis.level !== null ? `Lvl ${analysis.level}` : 'Not detected'}
-                      </div>
-                    </div>
-
+                <div className="space-y-3">
+                  {/* Guild Metadata Row */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
                     <div className="rounded-xl bg-[#141418] border border-zinc-800 px-3.5 py-2.5">
                       <div className="text-[10px] font-mono uppercase tracking-wider text-zinc-500 inline-flex items-center gap-1">
                         <Heart className="w-3 h-3 text-[#DC143C]" />
@@ -711,21 +696,30 @@ export function PlayerIdSetupScreen() {
                   </div>
 
                   <div className="rounded-xl bg-amber-500/10 border border-amber-500/30 px-3.5 py-2.5 text-[11px] text-amber-200/90 leading-relaxed">
-                    Your profile is saved as <strong>Pending Verification</strong> until your UID
-                    and screenshot authenticity are independently verified.
+                    Confirm the extracted square avatar and details match your Free Fire profile card before continuing.
                   </div>
                 </div>
               </div>
 
-              <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center gap-3">
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
                 <button
                   type="button"
-                  disabled={saving}
+                  disabled={saving || analyzing}
                   onClick={() => fileInputRef.current?.click()}
                   className="min-h-[48px] px-4 rounded-2xl bg-zinc-900 border border-zinc-700 hover:border-zinc-500 text-xs font-semibold text-zinc-200 hover:text-white inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
                 >
                   <RotateCcw className="w-4 h-4" />
-                  <span>Try Different Screenshot</span>
+                  <span>Re-upload Screenshot</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={saving || analyzing || cooldownSec > 0}
+                  onClick={() => void handleAnalyzeProfile()}
+                  className="min-h-[48px] px-4 rounded-2xl bg-zinc-900 border border-zinc-700 hover:border-[#DC143C]/70 text-xs font-semibold text-zinc-200 hover:text-white inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                >
+                  <Sparkles className="w-4 h-4 text-[#DC143C]" />
+                  <span>Analyze Again</span>
                 </button>
 
                 <button
@@ -741,7 +735,7 @@ export function PlayerIdSetupScreen() {
                     </>
                   ) : (
                     <>
-                      <span>Continue</span>
+                      <span>CONTINUE</span>
                       <ArrowRight className="w-4 h-4" />
                     </>
                   )}

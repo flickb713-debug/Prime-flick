@@ -527,7 +527,7 @@ export function PlayerManagementView({ onFeedback }: PlayerManagementViewProps) 
                           <img
                             src={m.avatarUrl}
                             alt={m.ign}
-                            className="w-8 h-8 rounded-lg object-cover border border-[#3A3A3A] shrink-0"
+                            className="w-8 h-8 aspect-square rounded-lg object-contain object-center bg-[#171717] border border-[#3A3A3A] shrink-0"
                           />
                         ) : (
                           <div className="w-8 h-8 rounded-lg bg-[#212121] border border-[#3A3A3A] flex items-center justify-center text-[10px] font-bold text-white shrink-0">

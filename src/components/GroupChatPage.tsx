@@ -803,7 +803,7 @@ export function GroupChatPage() {
                     src={avatarSrc}
                     alt={msg.senderName}
                     referrerPolicy="no-referrer"
-                    className="w-8 h-8 rounded-xl object-cover shrink-0 border border-zinc-300 dark:border-[#3A3A3A] bg-black"
+                    className="w-8 h-8 aspect-square rounded-xl object-contain object-center shrink-0 border border-zinc-300 dark:border-[#3A3A3A] bg-black"
                   />
                 ) : (
                   <div className="w-8 h-8 rounded-xl bg-zinc-200 dark:bg-[#303030] border border-zinc-300 dark:border-[#3A3A3A] flex items-center justify-center shrink-0">

@@ -50,7 +50,7 @@ function PlayerAvatar({
         referrerPolicy="no-referrer"
         onError={() => setFailed(true)}
         style={{ width: size, height: size }}
-        className="aspect-square rounded-xl object-cover object-center border border-zinc-200 dark:border-[#3A3A3A] bg-[#171717] shrink-0"
+        className="aspect-square rounded-xl object-contain object-center border border-zinc-200 dark:border-[#3A3A3A] bg-[#111114] p-0.5 shrink-0"
       />
     );
   }

@@ -351,7 +351,7 @@ function PrimeFlickShell() {
                         alt={`${headerIgn} avatar`}
                         referrerPolicy="no-referrer"
                         onError={() => setHeaderAvatarFailed(true)}
-                        className="w-7 h-7 aspect-square rounded-lg object-cover object-center border border-[#DC143C]/50 bg-black shrink-0"
+                        className="w-7 h-7 aspect-square rounded-lg object-contain object-center border border-[#DC143C]/50 bg-black p-0.5 shrink-0"
                       />
                     ) : (
                       <div className="w-7 h-7 aspect-square rounded-lg bg-[#212121] border border-[#3A3A3A] flex items-center justify-center p-1 shrink-0">
@@ -384,7 +384,7 @@ function PrimeFlickShell() {
                             alt={`${headerIgn} profile icon`}
                             referrerPolicy="no-referrer"
                             onError={() => setHeaderAvatarFailed(true)}
-                            className="w-10 h-10 aspect-square rounded-xl object-cover object-center border border-[#DC143C]/60 bg-black shrink-0"
+                            className="w-10 h-10 aspect-square rounded-xl object-contain object-center border border-[#DC143C]/60 bg-black p-0.5 shrink-0"
                           />
                         ) : (
                           <div className="w-10 h-10 aspect-square rounded-xl bg-[#242429] border border-zinc-700 flex items-center justify-center p-1.5 shrink-0">

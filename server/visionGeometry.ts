@@ -294,6 +294,46 @@ export function mapSubBoxToOriginal(
   };
 }
 
+/**
+ * Expands a bounding box slightly into a clean square around its center in pixel space
+ * so the decorative Free Fire square avatar border is preserved without clipping edges.
+ */
+export function normalizeSquareAvatarBox(
+  box: BoundingBoxPercent,
+  dims?: ImageDimensions | null,
+  padRatio = 0.04
+): BoundingBoxPercent {
+  if (!dims || dims.width <= 0 || dims.height <= 0) {
+    const sidePct = Math.min(36, Math.max(box.width, box.height) * (1 + padRatio));
+    const cx = box.x + box.width / 2;
+    const cy = box.y + box.height / 2;
+    const x = Math.max(0, Math.min(100 - sidePct, cx - sidePct / 2));
+    const y = Math.max(0, Math.min(100 - sidePct, cy - sidePct / 2));
+    return {
+      x: Number(x.toFixed(2)),
+      y: Number(y.toFixed(2)),
+      width: Number(sidePct.toFixed(2)),
+      height: Number(sidePct.toFixed(2)),
+    };
+  }
+
+  const pxW = (box.width / 100) * dims.width;
+  const pxH = (box.height / 100) * dims.height;
+  const maxSide = Math.min(dims.width, dims.height);
+  const sidePx = Math.max(12, Math.min(maxSide, Math.max(pxW, pxH) * (1 + padRatio)));
+  const cxPx = ((box.x + box.width / 2) / 100) * dims.width;
+  const cyPx = ((box.y + box.height / 2) / 100) * dims.height;
+  const leftPx = Math.max(0, Math.min(dims.width - sidePx, cxPx - sidePx / 2));
+  const topPx = Math.max(0, Math.min(dims.height - sidePx, cyPx - sidePx / 2));
+
+  return {
+    x: Number(((leftPx / dims.width) * 100).toFixed(2)),
+    y: Number(((topPx / dims.height) * 100).toFixed(2)),
+    width: Number(((sidePx / dims.width) * 100).toFixed(2)),
+    height: Number(((sidePx / dims.height) * 100).toFixed(2)),
+  };
+}
+
 export function buildHeaderRoiBox(
   candidates: Array<BoundingBoxPercent | null | undefined>
 ): BoundingBoxPercent | null {
@@ -311,22 +351,23 @@ export function buildHeaderRoiBox(
     maxY = Math.max(maxY, b.y + b.height);
   }
 
-  let roiX = Math.max(0, minX - 12);
+  // Expand generously to the left so the square avatar immediately left of player name is always inside ROI
+  let roiX = Math.max(0, minX - 18);
   let roiY = Math.max(0, minY - 12);
   let roiMaxX = Math.min(100, maxX + 12);
-  let roiMaxY = Math.min(100, maxY + 15);
+  let roiMaxY = Math.min(100, maxY + 16);
 
-  if (roiMaxX - roiX < 42) {
+  if (roiMaxX - roiX < 46) {
     const center = (roiX + roiMaxX) / 2;
-    roiX = Math.max(0, center - 21);
-    roiMaxX = Math.min(100, roiX + 42);
-    if (roiMaxX - roiX < 42) roiX = Math.max(0, roiMaxX - 42);
+    roiX = Math.max(0, center - 23);
+    roiMaxX = Math.min(100, roiX + 46);
+    if (roiMaxX - roiX < 46) roiX = Math.max(0, roiMaxX - 46);
   }
-  if (roiMaxY - roiY < 24) {
+  if (roiMaxY - roiY < 26) {
     const center = (roiY + roiMaxY) / 2;
-    roiY = Math.max(0, center - 12);
-    roiMaxY = Math.min(100, roiY + 24);
-    if (roiMaxY - roiY < 24) roiY = Math.max(0, roiMaxY - 24);
+    roiY = Math.max(0, center - 13);
+    roiMaxY = Math.min(100, roiY + 26);
+    if (roiMaxY - roiY < 26) roiY = Math.max(0, roiMaxY - 26);
   }
 
   return {
@@ -352,20 +393,22 @@ export function validateAvatarBoxGeometry(
   }
 
   const areaRatio = (box.width * box.height) / 10000;
-  if (areaRatio > 0.16 || box.width > 36 || box.height > 42) {
+  if (areaRatio > 0.16 || box.width > 34 || box.height > 40) {
     return {
       valid: false,
       box: null,
       reason:
-        'Detected region was too large to be the small square profile icon (looks like a character or full panel).',
+        'Detected region was too large to be the small square profile avatar (looks like a character or full panel).',
     };
   }
 
-  if (box.y > 85) {
+  const isLandscape = dims ? dims.width >= dims.height : true;
+  const maxAllowedY = isLandscape ? 72 : 82;
+  if (box.y > maxAllowedY) {
     return {
       valid: false,
       box: null,
-      reason: 'Detected region is outside the upper profile header area.',
+      reason: 'Detected region is outside the upper profile information card.',
     };
   }
 
@@ -380,7 +423,7 @@ export function validateAvatarBoxGeometry(
       };
     }
     const pxAspect = pxW / pxH;
-    if (pxAspect < 0.45 || pxAspect > 2.1) {
+    if (pxAspect < 0.55 || pxAspect > 1.85) {
       return {
         valid: false,
         box: null,
@@ -399,19 +442,59 @@ export function validateAvatarBoxGeometry(
     }
   }
 
+  // Enforce position immediately to the LEFT of the player's name (nicknameBox)
+  if (context?.nicknameBox) {
+    const nick = context.nicknameBox;
+    const avCx = box.x + box.width / 2;
+    const avCy = box.y + box.height / 2;
+    const nickCy = nick.y + nick.height / 2;
+
+    // Avatar must be to the left of (or at most overlapping the left edge of) the player's name
+    if (avCx > nick.x + Math.max(4, nick.width * 0.45)) {
+      return {
+        valid: false,
+        box: null,
+        reason:
+          'Detected region is to the right of the player name instead of the square avatar immediately left of the name.',
+      };
+    }
+
+    // Avatar must sit in the same horizontal header row as the player's name and level
+    const maxVerticalDelta = Math.max(16, Math.max(box.height, nick.height) * 1.9);
+    if (Math.abs(avCy - nickCy) > maxVerticalDelta) {
+      return {
+        valid: false,
+        box: null,
+        reason:
+          'Detected region is vertically misaligned with the player name row.',
+      };
+    }
+
+    if (horizontalGapBetween(box, nick) > 28) {
+      return {
+        valid: false,
+        box: null,
+        reason:
+          'Detected region is too far from the player name to be the adjacent square avatar.',
+      };
+    }
+  }
+
+  // Guard against central standing 3D character or pet
   if (context?.characterBox) {
     const charBox = context.characterBox;
     const charArea = (charBox.width * charBox.height) / 10000;
     const isLargeStandingCharacter = charBox.height >= 24 || charArea >= 0.05;
     if (isLargeStandingCharacter) {
       const overlapInChar = computeBoxOverlapOfA(box, charBox);
-      if (overlapInChar >= 0.55) {
+      if (overlapInChar >= 0.45) {
         const anchoredToNickname =
           Boolean(context.nicknameBox) &&
+          box.x + box.width / 2 <= context.nicknameBox!.x + Math.max(4, context.nicknameBox!.width * 0.45) &&
           Math.abs(
             box.y + box.height / 2 - (context.nicknameBox!.y + context.nicknameBox!.height / 2)
-          ) <= Math.max(24, box.height * 2.2) &&
-          horizontalGapBetween(box, context.nicknameBox!) <= 32;
+          ) <= Math.max(18, box.height * 2.0) &&
+          horizontalGapBetween(box, context.nicknameBox!) <= 28;
         const anchoredToBanner =
           Boolean(context.bannerBox) &&
           context.bannerBox!.width >= box.width * 1.4 &&
@@ -432,10 +515,22 @@ export function validateAvatarBoxGeometry(
             valid: false,
             box: null,
             reason:
-              'Detected crop overlapped the standing 3D character instead of the small square avatar beside the nickname.',
+              'Detected crop overlapped the central standing character instead of the small square avatar left of the player name.',
           };
         }
       }
+    }
+  }
+
+  // Prevent accidentally returning the wide horizontal banner itself as the avatar
+  if (context?.bannerBox) {
+    const ban = context.bannerBox;
+    if (box.width >= ban.width * 0.72 && ban.width >= ban.height * 1.6) {
+      return {
+        valid: false,
+        box: null,
+        reason: 'Detected crop covered the whole horizontal banner instead of only the square avatar.',
+      };
     }
   }
 

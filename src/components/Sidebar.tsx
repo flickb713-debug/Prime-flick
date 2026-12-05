@@ -359,7 +359,7 @@ export function Sidebar({
                     alt={`${playerDisplayName} avatar`}
                     referrerPolicy="no-referrer"
                     onError={() => setSidebarAvatarFailed(true)}
-                    className="w-8 h-8 aspect-square rounded-lg object-cover object-center border border-zinc-300 dark:border-[#3A3A3A] bg-black shrink-0"
+                    className="w-8 h-8 aspect-square rounded-lg object-contain object-center border border-zinc-300 dark:border-[#3A3A3A] bg-black shrink-0"
                   />
                 ) : (
                   <div className="w-8 h-8 aspect-square rounded-lg bg-zinc-300/70 dark:bg-[#303030] border border-zinc-300 dark:border-[#3A3A3A] flex items-center justify-center p-1 shrink-0">

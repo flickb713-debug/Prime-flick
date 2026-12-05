@@ -830,11 +830,15 @@ export async function uploadImageAsset(
 
   try {
     const cleanName = fileKey.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
-    const ref = storageRef(storage, `${folder}/${user.uid}/${cleanName}_${Date.now()}.jpg`);
+    const isPng = dataUrl.startsWith('data:image/png;');
+    const isWebp = dataUrl.startsWith('data:image/webp;');
+    const ext = isPng ? 'png' : isWebp ? 'webp' : 'jpg';
+    const contentType = isPng ? 'image/png' : isWebp ? 'image/webp' : 'image/jpeg';
+    const ref = storageRef(storage, `${folder}/${user.uid}/${cleanName}_${Date.now()}.${ext}`);
 
     const url = await withTimeout(
       (async () => {
-        await uploadString(ref, dataUrl, 'data_url');
+        await uploadString(ref, dataUrl, 'data_url', { contentType });
         return await getDownloadURL(ref);
       })(),
       timeoutMs,

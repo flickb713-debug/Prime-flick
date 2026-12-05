@@ -602,7 +602,7 @@ export function HomePage({
                   alt={`${displayProfile.ign} avatar`}
                   referrerPolicy="no-referrer"
                   onError={() => setProfileAvatarFailed(true)}
-                  className="w-20 h-20 sm:w-24 sm:h-24 aspect-square rounded-2xl object-cover object-center border-2 border-[#171717] ring-2 ring-[#DC143C]/65 bg-[#111114] shrink-0 shadow-lg"
+                  className="w-20 h-20 sm:w-24 sm:h-24 aspect-square rounded-2xl object-contain object-center border-2 border-[#171717] ring-2 ring-[#DC143C]/65 bg-[#111114] p-0.5 shrink-0 shadow-lg"
                 />
               ) : (
                 <div className="w-20 h-20 sm:w-24 sm:h-24 aspect-square rounded-2xl border-2 border-[#171717] ring-2 ring-[#DC143C]/50 bg-[#111114] flex items-center justify-center shrink-0 shadow-lg p-2">

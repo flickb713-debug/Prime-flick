@@ -209,7 +209,8 @@ export function GuildMemberOnboardingModal() {
               maxW: 220,
               maxH: 220,
               square: true,
-              maxChars: 95000,
+              maxChars: 200000,
+              format: 'png',
             }),
         serverBannerCrop
           ? Promise.resolve(serverBannerCrop)
@@ -560,14 +561,25 @@ export function GuildMemberOnboardingModal() {
                   </div>
 
                   {preparedScreenshot && (
-                    <button
-                      type="button"
-                      onClick={() => setManualCropModalOpen(true)}
-                      className="w-full min-h-[42px] px-4 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-xs font-bold uppercase tracking-wider text-white inline-flex items-center justify-center gap-2 cursor-pointer"
-                    >
-                      <Camera className="w-4 h-4 text-[#DC143C]" />
-                      <span>Select Avatar Manually</span>
-                    </button>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        disabled={analyzing || cooldownSec > 0}
+                        onClick={() => void handleAnalyzeScreenshot()}
+                        className="flex-1 min-h-[42px] px-4 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-xs font-bold uppercase tracking-wider text-white inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                      >
+                        <Sparkles className="w-4 h-4 text-[#DC143C]" />
+                        <span>Analyze Again</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setManualCropModalOpen(true)}
+                        className="flex-1 min-h-[42px] px-4 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-xs font-bold uppercase tracking-wider text-white inline-flex items-center justify-center gap-2 cursor-pointer"
+                      >
+                        <Camera className="w-4 h-4 text-[#DC143C]" />
+                        <span>Select Avatar Manually</span>
+                      </button>
+                    </div>
                   )}
                 </div>
               )}
@@ -618,84 +630,103 @@ export function GuildMemberOnboardingModal() {
               {extractionReady && analysis && croppedAvatar && croppedBanner && (
                 <div className="space-y-3 rounded-xl bg-[#09090B] border border-zinc-800 p-4">
                   <div className="flex items-center justify-between text-[11px] text-zinc-400 pb-2 border-b border-zinc-800">
-                    <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-400">
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>Both Previews Verified</span>
+                    <span className="inline-flex items-center gap-1.5 font-bold uppercase tracking-wider text-white">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                      <span>PLAYER PROFILE ANALYSIS</span>
                     </span>
                     <span className="text-amber-300 font-semibold">Pending Verification</span>
                   </div>
 
-                  {/* Preview 1: AVATAR + Preview 2: PROFILE BANNER */}
-                  <div className="grid grid-cols-1 sm:grid-cols-[120px_1fr] gap-3 items-start">
+                  {/* Preview 1: AVATAR + Core Player Fields */}
+                  <div className="grid grid-cols-1 sm:grid-cols-[120px_1fr] gap-3 items-center">
                     <div className="rounded-xl bg-[#141418] border border-zinc-800 p-2.5 flex flex-col items-center gap-1.5">
-                      <div className="w-full flex items-center justify-between text-[10px] font-mono uppercase">
-                        <span className="font-bold text-white">AVATAR</span>
-                        <span className="text-emerald-400">OK</span>
-                      </div>
-                      <div className="w-16 h-16 aspect-square rounded-xl overflow-hidden border border-[#DC143C]/70 bg-black">
+                      <div className="w-20 h-20 aspect-square rounded-xl overflow-hidden border-2 border-[#DC143C]/80 bg-black p-1 flex items-center justify-center">
                         <img
                           src={croppedAvatar}
-                          alt="AVATAR: Small square Free Fire icon"
-                          className="w-full h-full object-cover object-center"
+                          alt="Actual Free Fire square avatar"
+                          className="w-full h-full object-contain object-center"
                         />
                       </div>
                       <span className="text-[9px] text-zinc-400 text-center">
-                        Square icon beside IGN
+                        Square Avatar
                       </span>
                     </div>
 
-                    <div className="rounded-xl bg-[#141418] border border-zinc-800 p-2.5 flex flex-col gap-1.5">
-                      <div className="flex items-center justify-between text-[10px] font-mono uppercase">
-                        <span className="font-bold text-white">PROFILE BANNER</span>
-                        <span className="text-emerald-400">OK</span>
+                    <div className="space-y-1.5 text-xs">
+                      <div className="rounded-lg bg-[#141418] border border-zinc-800 px-3 py-2 flex items-center justify-between gap-2">
+                        <span className="text-[10px] font-mono uppercase text-zinc-400">
+                          Player Name:
+                        </span>
+                        <span className="font-bold text-white truncate">{analysis.ign}</span>
                       </div>
-                      <div className="w-full min-h-[64px] max-h-24 rounded-lg overflow-hidden border border-zinc-700 bg-black flex items-center justify-center">
-                        <img
-                          src={croppedBanner}
-                          alt="PROFILE BANNER: Wide horizontal Free Fire banner"
-                          className="w-full h-full max-h-24 object-contain"
-                        />
+                      <div className="rounded-lg bg-[#141418] border border-zinc-800 px-3 py-2 flex items-center justify-between gap-2">
+                        <span className="text-[10px] font-mono uppercase text-zinc-400">
+                          UID:
+                        </span>
+                        <span className="font-mono-tabular font-bold text-white truncate">
+                          {analysis.uid}
+                        </span>
                       </div>
-                      <span className="text-[9px] text-zinc-400">
-                        Wide horizontal nameplate banner
-                      </span>
+                      <div className="rounded-lg bg-[#141418] border border-zinc-800 px-3 py-2 flex items-center justify-between gap-2">
+                        <span className="text-[10px] font-mono uppercase text-zinc-400">
+                          Level:
+                        </span>
+                        <span className="font-mono-tabular font-bold text-white">
+                          {analysis.level ?? 'Not detected'}
+                        </span>
+                      </div>
                     </div>
                   </div>
 
-                  <div className="rounded-xl bg-[#18181D] border border-zinc-800 p-3 flex items-center gap-3">
-                    <div className="w-12 h-12 aspect-square rounded-xl overflow-hidden border border-[#DC143C]/60 bg-black shrink-0">
+                  <div className="rounded-xl bg-[#141418] border border-zinc-800 p-2.5 flex flex-col gap-1.5">
+                    <div className="flex items-center justify-between text-[10px] font-mono uppercase">
+                      <span className="font-bold text-white">PROFILE BANNER</span>
+                      <span className="text-emerald-400">OK</span>
+                    </div>
+                    <div className="w-full min-h-[64px] max-h-24 rounded-lg overflow-hidden border border-zinc-700 bg-black flex items-center justify-center">
                       <img
-                        src={croppedAvatar}
-                        alt="Detected player square avatar"
-                        className="w-full h-full object-cover object-center"
+                        src={croppedBanner}
+                        alt="PROFILE BANNER: Wide horizontal Free Fire banner"
+                        className="w-full h-full max-h-24 object-contain"
                       />
                     </div>
-                    <div className="min-w-0 flex-1 space-y-0.5">
-                      <div className="text-sm font-bold text-white truncate">{analysis.ign}</div>
-                      <div className="text-[11px] font-mono-tabular text-zinc-400">
-                        UID: {analysis.uid} · Lvl: {analysis.level ?? 'Not detected'}
-                      </div>
-                      <div className="text-[11px] text-zinc-400 truncate">
-                        Likes:{' '}
-                        {other?.likes !== null && other?.likes !== undefined
-                          ? other.likes.toLocaleString()
-                          : 'Not detected'}{' '}
-                        · Rank: {other?.rank || 'Not detected'}
-                      </div>
-                    </div>
+                  </div>
+
+                  <div className="text-[11px] text-zinc-400 truncate">
+                    Likes:{' '}
+                    {other?.likes !== null && other?.likes !== undefined
+                      ? other.likes.toLocaleString()
+                      : 'Not detected'}{' '}
+                    · Rank: {other?.rank || 'Not detected'}
                   </div>
                 </div>
               )}
 
-              <div className="pt-2 flex flex-col-reverse sm:flex-row sm:justify-between gap-2.5">
+              <div className="pt-2 flex flex-col sm:flex-row sm:justify-between gap-2">
                 <button
                   type="button"
-                  onClick={() => setStep('ask')}
+                  onClick={() => {
+                    resetExtraction();
+                    setStep('verify');
+                  }}
                   disabled={analyzing || submitting}
-                  className="min-h-[44px] px-4 rounded-xl bg-zinc-900 border border-zinc-700 text-xs font-semibold text-zinc-300 hover:text-white cursor-pointer"
+                  className="min-h-[44px] px-3.5 rounded-xl bg-zinc-900 border border-zinc-700 text-xs font-semibold text-zinc-300 hover:text-white cursor-pointer inline-flex items-center justify-center gap-1.5"
                 >
-                  Back
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Re-upload Screenshot</span>
                 </button>
+
+                {preparedScreenshot && (
+                  <button
+                    type="button"
+                    disabled={analyzing || submitting || cooldownSec > 0}
+                    onClick={() => void handleAnalyzeScreenshot()}
+                    className="min-h-[44px] px-3.5 rounded-xl bg-zinc-900 border border-zinc-700 hover:border-[#DC143C]/70 text-xs font-semibold text-zinc-300 hover:text-white cursor-pointer inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 text-[#DC143C]" />
+                    <span>Analyze Again</span>
+                  </button>
+                )}
 
                 <button
                   type="button"
@@ -711,7 +742,7 @@ export function GuildMemberOnboardingModal() {
                   ) : (
                     <>
                       <Upload className="w-4 h-4" />
-                      <span>Continue</span>
+                      <span>CONTINUE</span>
                     </>
                   )}
                 </button>

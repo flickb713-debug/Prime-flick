@@ -28,7 +28,7 @@ function LeaderboardAvatar({
         alt={`${member.ign} avatar`}
         referrerPolicy="no-referrer"
         onError={() => setFailed(true)}
-        className="w-9 h-9 aspect-square rounded-lg object-cover object-center border border-zinc-200 dark:border-[#3A3A3A] bg-[#171717] shrink-0"
+        className="w-9 h-9 aspect-square rounded-lg object-contain object-center border border-zinc-200 dark:border-[#3A3A3A] bg-[#111114] p-0.5 shrink-0"
       />
     );
   }

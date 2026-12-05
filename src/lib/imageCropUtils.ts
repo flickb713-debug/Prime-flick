@@ -22,25 +22,6 @@ export function loadHtmlImage(src: string): Promise<HTMLImageElement> {
   });
 }
 
-function hasVisiblePixelDetail(ctx: CanvasRenderingContext2D, w: number, h: number): boolean {
-  if (w <= 0 || h <= 0) return false;
-  try {
-    const data = ctx.getImageData(0, 0, w, h).data;
-    if (!data || data.length === 0) return false;
-    let minLuma = 255;
-    let maxLuma = 0;
-    const step = Math.max(4, Math.floor((w * h) / 220) * 4);
-    for (let i = 0; i < data.length; i += step) {
-      const luma = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
-      if (luma < minLuma) minLuma = luma;
-      if (luma > maxLuma) maxLuma = luma;
-    }
-    return maxLuma - minLuma >= 6;
-  } catch {
-    return false;
-  }
-}
-
 export function validateScreenshotFile(file: File): void {
   const mime = file.type.trim().toLowerCase();
   const lowerName = file.name.trim().toLowerCase();
@@ -73,7 +54,7 @@ export async function prepareScreenshotForAnalysis(file: File): Promise<Prepared
   const origW = img.naturalWidth || img.width || 1;
   const origH = img.naturalHeight || img.height || 1;
 
-  const maxSide = 1152;
+  const maxSide = 1280;
   const scale = Math.min(1, maxSide / Math.max(origW, origH));
   const targetW = Math.max(1, Math.round(origW * scale));
   const targetH = Math.max(1, Math.round(origH * scale));
@@ -91,13 +72,15 @@ export async function prepareScreenshotForAnalysis(file: File): Promise<Prepared
       fileName: file.name || 'profile_screenshot.jpg',
     };
   }
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(img, 0, 0, targetW, targetH);
 
-  let dataUrl = canvas.toDataURL('image/jpeg', 0.85);
-  for (const quality of [0.84, 0.74, 0.62, 0.5]) {
+  let dataUrl = canvas.toDataURL('image/jpeg', 0.88);
+  for (const quality of [0.86, 0.78, 0.68, 0.56]) {
     const candidate = canvas.toDataURL('image/jpeg', quality);
     dataUrl = candidate;
-    if (candidate.length <= 185000) {
+    if (candidate.length <= 210000) {
       break;
     }
   }
@@ -120,6 +103,7 @@ export async function cropBoxFromScreenshot(
     square?: boolean;
     maxChars?: number;
     minPx?: number;
+    format?: 'png' | 'jpeg';
   }
 ): Promise<string | null> {
   if (!box || !screenshotDataUrl) return null;
@@ -152,37 +136,67 @@ export async function cropBoxFromScreenshot(
 
     const areaRatio = (box.width * box.height) / 10000;
     const pxAspect = boundedSw / boundedSh;
-
-    let srcX = rawSx;
-    let srcY = rawSy;
-    let srcW = boundedSw;
-    let srcH = boundedSh;
-    let outW: number;
-    let outH: number;
+    const outputFormat = options.format ?? (options.square ? 'png' : 'jpeg');
+    const maxChars = options.maxChars ?? (outputFormat === 'png' ? 220000 : 140000);
 
     if (options.square) {
-      const side = Math.max(minPx, Math.min(boundedSw, boundedSh, imgW, imgH));
-      const centerX = Math.max(side / 2, Math.min(imgW - side / 2, rawSx + boundedSw / 2));
-      const centerY = Math.max(side / 2, Math.min(imgH - side / 2, rawSy + boundedSh / 2));
-      srcX = Math.max(0, Math.min(imgW - side, Math.round(centerX - side / 2)));
-      srcY = Math.max(0, Math.min(imgH - side, Math.round(centerY - side / 2)));
-      srcW = side;
-      srcH = side;
-      outW = Number.isFinite(options.maxW) && options.maxW > 0 ? Math.round(options.maxW) : 220;
-      outH = outW;
-    } else {
-      // Horizontal profile banner guard: must be wide landscape strip, never a square or full screen
-      if (areaRatio > 0.38 || box.width < 15 || box.height > 42 || pxAspect < 1.35) {
-        return null;
+      // Use max side with small border margin (clamped cleanly) so square border is never cut off
+      const desiredSide = Math.max(boundedSw, boundedSh);
+      const side = Math.max(minPx, Math.min(imgW, imgH, desiredSide));
+      const centerX = rawSx + boundedSw / 2;
+      const centerY = rawSy + boundedSh / 2;
+      const srcX = Math.max(0, Math.min(imgW - side, Math.round(centerX - side / 2)));
+      const srcY = Math.max(0, Math.min(imgH - side, Math.round(centerY - side / 2)));
+      const targetDim =
+        Number.isFinite(options.maxW) && options.maxW > 0 ? Math.round(options.maxW) : 220;
+
+      const candidateSizes = Array.from(
+        new Set([targetDim, Math.min(targetDim, 180), Math.min(targetDim, 144), 120])
+      );
+
+      for (const dim of candidateSizes) {
+        const canvas = document.createElement('canvas');
+        canvas.width = dim;
+        canvas.height = dim;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return null;
+        ctx.clearRect(0, 0, dim, dim);
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        // Preserve aspect ratio with contain semantics
+        const fitScale = Math.min(dim / side, dim / side);
+        const drawW = Math.round(side * fitScale);
+        const drawH = Math.round(side * fitScale);
+        const dx = Math.round((dim - drawW) / 2);
+        const dy = Math.round((dim - drawH) / 2);
+        ctx.drawImage(img, srcX, srcY, side, side, dx, dy, drawW, drawH);
+
+        if (outputFormat === 'png') {
+          const pngUrl = canvas.toDataURL('image/png');
+          if (pngUrl.length <= maxChars || dim === 120) {
+            return pngUrl;
+          }
+        } else {
+          for (const quality of [0.9, 0.8, 0.68, 0.55]) {
+            const jpgUrl = canvas.toDataURL('image/jpeg', quality);
+            if (jpgUrl.length <= maxChars) return jpgUrl;
+          }
+        }
       }
-      const maxBannerW =
-        Number.isFinite(options.maxW) && options.maxW > 0 ? Math.round(options.maxW) : 640;
-      const maxBannerH =
-        Number.isFinite(options.maxH) && options.maxH > 0 ? Math.round(options.maxH) : 220;
-      const ratio = Math.min(maxBannerW / srcW, maxBannerH / srcH, 1);
-      outW = Math.max(48, Math.round(srcW * ratio));
-      outH = Math.max(20, Math.round(srcH * ratio));
+      return null;
     }
+
+    // Horizontal profile banner guard: must be wide landscape strip, never a square or full screen
+    if (areaRatio > 0.38 || box.width < 15 || box.height > 42 || pxAspect < 1.25) {
+      return null;
+    }
+    const maxBannerW =
+      Number.isFinite(options.maxW) && options.maxW > 0 ? Math.round(options.maxW) : 640;
+    const maxBannerH =
+      Number.isFinite(options.maxH) && options.maxH > 0 ? Math.round(options.maxH) : 220;
+    const ratio = Math.min(maxBannerW / boundedSw, maxBannerH / boundedSh, 1);
+    const outW = Math.max(48, Math.round(boundedSw * ratio));
+    const outH = Math.max(20, Math.round(boundedSh * ratio));
 
     const canvas = document.createElement('canvas');
     canvas.width = outW;
@@ -192,9 +206,13 @@ export async function cropBoxFromScreenshot(
 
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(img, srcX, srcY, srcW, srcH, 0, 0, outW, outH);
+    ctx.drawImage(img, rawSx, rawSy, boundedSw, boundedSh, 0, 0, outW, outH);
 
-    const maxChars = options.maxChars ?? 140000;
+    if (outputFormat === 'png') {
+      const pngUrl = canvas.toDataURL('image/png');
+      return pngUrl.length <= maxChars ? pngUrl : canvas.toDataURL('image/jpeg', 0.86);
+    }
+
     let candidate = canvas.toDataURL('image/jpeg', 0.9);
     for (const quality of [0.88, 0.76, 0.64, 0.5]) {
       candidate = canvas.toDataURL('image/jpeg', quality);

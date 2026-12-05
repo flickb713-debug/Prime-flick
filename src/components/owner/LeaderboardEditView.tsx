@@ -342,7 +342,7 @@ export function LeaderboardEditView({ onDirtyChange, onFeedback }: LeaderboardEd
                             <img
                               src={row.avatarUrl}
                               alt={row.ign}
-                              className="w-8 h-8 rounded-lg object-cover border border-[#3A3A3A]"
+                              className="w-8 h-8 aspect-square rounded-lg object-contain object-center bg-[#171717] border border-[#3A3A3A] shrink-0"
                             />
                           ) : (
                             <div className="w-8 h-8 rounded-lg bg-[#212121] border border-[#3A3A3A] flex items-center justify-center text-[10px] font-bold text-white">

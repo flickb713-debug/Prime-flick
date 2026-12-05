@@ -51,7 +51,7 @@ function GroqAssistantAvatar({
         referrerPolicy="no-referrer"
         onError={() => setFailed(true)}
         style={{ width: size, height: size }}
-        className={`rounded-xl object-cover shrink-0 bg-[#171717] border ${
+        className={`rounded-xl object-contain object-center shrink-0 bg-[#171717] border ${
           highlight ? 'border-[#DC143C]/60' : 'border-[#3A3A3A]'
         }`}
       />

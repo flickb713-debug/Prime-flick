@@ -470,7 +470,7 @@ export function PlayerRequestsView({ onFeedback }: PlayerRequestsViewProps) {
                       <img
                         src={req.avatarUrl}
                         alt={req.ign}
-                        className="w-14 h-14 rounded-xl object-cover border border-[#3A3A3A] bg-[#171717] shrink-0"
+                        className="w-14 h-14 aspect-square rounded-xl object-contain object-center border border-[#3A3A3A] bg-[#171717] shrink-0"
                       />
                     ) : (
                       <div className="w-14 h-14 rounded-xl bg-[#212121] border border-[#3A3A3A] flex items-center justify-center text-sm font-bold text-white shrink-0">

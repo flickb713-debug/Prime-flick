@@ -376,17 +376,18 @@ export function ManualAvatarCropModal({
         height: Number(squareGeometry.heightPct.toFixed(2)),
       };
 
-      // Generate final 240x240 cropped JPEG data URL synchronously from preview canvas or via cropBoxFromScreenshot
+      // Generate final 220x220 cropped PNG data URL with aspect ratio preserved
       let finalCropped: string | null = await cropBoxFromScreenshot(screenshotDataUrl, exactBox, {
-        maxW: 240,
-        maxH: 240,
+        maxW: 220,
+        maxH: 220,
         square: true,
-        maxChars: 120000,
+        maxChars: 200000,
         minPx: 4,
+        format: 'png',
       });
 
       if (!finalCropped && previewCanvasRef.current && previewReady) {
-        finalCropped = previewCanvasRef.current.toDataURL('image/jpeg', 0.9);
+        finalCropped = previewCanvasRef.current.toDataURL('image/png');
       }
 
       if (!finalCropped || !finalCropped.startsWith('data:image/')) {
