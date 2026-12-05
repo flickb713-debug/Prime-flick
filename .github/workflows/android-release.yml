@@ -59,16 +59,51 @@ jobs:
       - name: Sync Capacitor Android project
         run: npx cap sync android
 
+      - name: Restore fallback debug keystore cache
+        uses: actions/cache@v5
+        with:
+          path: ~/.android/debug.keystore
+          key: ${{ runner.os }}-primeflick-debug-keystore-v1
+
       - name: Setup Android Keystore
+        id: keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
-          mkdir -p ~/.android
-          keytool -genkey -v -keystore ~/.android/debug.keystore -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -storepass android -keypass android -dname "CN=Android Debug,O=Android,C=US" || true
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > /tmp/primeflick-release.jks
+            echo "store_file=/tmp/primeflick-release.jks" >> "$GITHUB_OUTPUT"
+            echo "Using persistent release keystore from ANDROID_KEYSTORE_BASE64 secret."
+          else
+            mkdir -p ~/.android
+            if [ ! -f ~/.android/debug.keystore ]; then
+              keytool -genkey -v -keystore ~/.android/debug.keystore -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -storepass android -keypass android -dname "CN=Android Debug,O=Android,C=US"
+            fi
+            echo "store_file=$HOME/.android/debug.keystore" >> "$GITHUB_OUTPUT"
+            echo "WARNING: ANDROID_KEYSTORE_BASE64 secret not set; falling back to temporary debug keystore (its SHA-1 must be added in Firebase Console for Google Sign-In to work)."
+          fi
 
       - name: Build Release APK
         working-directory: android
+        env:
+          RELEASE_STORE_FILE: ${{ steps.keystore.outputs.store_file }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD || 'android' }}
+          RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS || 'androiddebugkey' }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD || 'android' }}
         run: |
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon
+
+      - name: Print APK Signing SHA-1 / SHA-256
+        run: |
+          {
+            echo "### Android Release APK Signing Certificate"
+            echo "Register this **SHA-1** and **SHA-256** in Firebase Console -> Project Settings -> Android app (\`com.flickwebstudio.primeflick\`) so Google Sign-In works on this build:"
+            echo '```text'
+            keytool -printcert -jarfile android/app/build/outputs/apk/release/app-release.apk | grep -E "SHA1:|SHA256:" || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          keytool -printcert -jarfile android/app/build/outputs/apk/release/app-release.apk
 
       - name: Upload Release APK artifact
         uses: actions/upload-artifact@v7

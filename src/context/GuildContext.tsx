@@ -84,6 +84,16 @@ function formatAuthErrorMessage(error: unknown): string {
   if (code === 'auth/account-exists-with-different-credential') {
     return 'An account already exists with this email under another sign-in provider.';
   }
+  if (
+    code === 'USER_CANCELLED' ||
+    rawMsg.toLowerCase().includes('cancelled by user') ||
+    rawMsg.toLowerCase().includes('canceled by user')
+  ) {
+    if (isNativeApp()) {
+      return 'Google Sign-In did not complete (cancelled or blocked by Android OAuth SHA-1 setup). If it closed right after picking an account, add this APK’s SHA-1 fingerprint to Firebase Console -> Project Settings -> Android app (com.flickwebstudio.primeflick), update google-services.json, and ensure this Gmail is allowed on the Google OAuth consent screen.';
+    }
+    return 'Google Sign-In was cancelled before completing.';
+  }
   return rawMsg || 'Google sign-in failed.';
 }
 
@@ -660,6 +670,7 @@ export function GuildProvider({ children }: { children: React.ReactNode }) {
             google: {
               webClientId,
               mode: 'online',
+              skipAuthOnlyAuthorizationAfterSignIn: true,
             },
           });
           nativeSocialInitRef.current = true;

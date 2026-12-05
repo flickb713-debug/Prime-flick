@@ -57,11 +57,35 @@ jobs:
       - name: Sync Capacitor Android project
         run: npx cap sync android
 
+      - name: Restore or generate debug keystore
+        uses: actions/cache@v5
+        with:
+          path: ~/.android/debug.keystore
+          key: ${{ runner.os }}-primeflick-debug-keystore-v1
+
+      - name: Ensure Android debug keystore exists
+        run: |
+          mkdir -p ~/.android
+          if [ ! -f ~/.android/debug.keystore ]; then
+            keytool -genkey -v -keystore ~/.android/debug.keystore -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -storepass android -keypass android -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
       - name: Build Debug APK
         working-directory: android
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
+
+      - name: Print Debug APK Signing SHA-1 / SHA-256
+        run: |
+          {
+            echo "### Android Debug APK Signing Certificate"
+            echo "Register this **SHA-1** and **SHA-256** in Firebase Console -> Project Settings -> Android app (\`com.flickwebstudio.primeflick\`) so Google Sign-In works on this build:"
+            echo '```text'
+            keytool -printcert -jarfile android/app/build/outputs/apk/debug/app-debug.apk | grep -E "SHA1:|SHA256:" || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          keytool -printcert -jarfile android/app/build/outputs/apk/debug/app-debug.apk
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v7
