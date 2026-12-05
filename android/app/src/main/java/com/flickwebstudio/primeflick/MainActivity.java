@@ -1,4 +1,4 @@
-package app.primeflick.guild;
+package com.flickwebstudio.primeflick;
 
 import com.getcapacitor.BridgeActivity;
 
