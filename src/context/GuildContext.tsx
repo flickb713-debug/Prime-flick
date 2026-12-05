@@ -668,7 +668,6 @@ export function GuildProvider({ children }: { children: React.ReactNode }) {
           provider: 'google',
           options: {
             style: 'standard',
-            scopes: ['email', 'profile'],
           },
         });
         const idToken =
