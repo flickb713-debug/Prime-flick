@@ -59,6 +59,11 @@ jobs:
       - name: Sync Capacitor Android project
         run: npx cap sync android
 
+      - name: Setup Android Keystore
+        run: |
+          mkdir -p ~/.android
+          keytool -genkey -v -keystore ~/.android/debug.keystore -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -storepass android -keypass android -dname "CN=Android Debug,O=Android,C=US" || true
+
       - name: Build Release APK
         working-directory: android
         run: |
