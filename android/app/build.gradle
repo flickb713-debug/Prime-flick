@@ -1,10 +1,10 @@
 apply plugin: 'com.android.application'
 
 android {
-    namespace = "app.primeflick.guild"
+    namespace = "com.flickwebstudio.primeflick"
     compileSdk = rootProject.ext.compileSdkVersion
     defaultConfig {
-        applicationId "app.primeflick.guild"
+        applicationId "com.flickwebstudio.primeflick"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 1

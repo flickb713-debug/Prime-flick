@@ -1,7 +1,7 @@
 import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
-  appId: 'app.primeflick.guild',
+  appId: 'com.flickwebstudio.primeflick',
   appName: 'PRIME FLICK',
   webDir: 'dist',
   server: {

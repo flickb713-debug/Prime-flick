@@ -1,5 +1,5 @@
 {
-	"appId": "app.primeflick.guild",
+	"appId": "com.flickwebstudio.primeflick",
 	"appName": "PRIME FLICK",
 	"webDir": "dist",
 	"server": {

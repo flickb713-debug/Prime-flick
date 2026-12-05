@@ -2,6 +2,6 @@
 <resources>
     <string name="app_name">PRIME FLICK</string>
     <string name="title_activity_main">PRIME FLICK</string>
-    <string name="package_name">app.primeflick.guild</string>
-    <string name="custom_url_scheme">app.primeflick.guild</string>
+    <string name="package_name">com.flickwebstudio.primeflick</string>
+    <string name="custom_url_scheme">com.flickwebstudio.primeflick</string>
 </resources>

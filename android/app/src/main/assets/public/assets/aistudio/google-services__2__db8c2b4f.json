@@ -1,0 +1,39 @@
+{
+  "project_info": {
+    "project_number": "104857056325",
+    "project_id": "prime-flick-47b80",
+    "storage_bucket": "prime-flick-47b80.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:104857056325:android:ab79fa07318d8b67a85f2c",
+        "android_client_info": {
+          "package_name": "com.flickwebstudio.primeflick"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "104857056325-sljkqbgso4gv1eeakri8vodujsmbk4rb.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAVrmnZbDDBVdQI29zoCe9y0bULISs2Qlg"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "104857056325-sljkqbgso4gv1eeakri8vodujsmbk4rb.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
