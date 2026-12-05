@@ -1,8 +1,13 @@
+import { isNativeApp } from './nativePlatform';
+
 const LOCAL_DEV_ORIGIN_REGEX = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i;
+const DEFAULT_NATIVE_BACKEND_URL = 'https://prime-flick.ethiodeploy.app';
 
 export function getApiBaseUrl(): string {
   const raw = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim() ?? '';
-  if (!raw) return '';
+  if (!raw) {
+    return isNativeApp() ? DEFAULT_NATIVE_BACKEND_URL : '';
+  }
   const clean = raw.replace(/\/+$/, '');
   if (clean.startsWith('https://')) {
     return clean;
@@ -10,7 +15,7 @@ export function getApiBaseUrl(): string {
   if (import.meta.env.DEV && LOCAL_DEV_ORIGIN_REGEX.test(clean)) {
     return clean;
   }
-  return '';
+  return isNativeApp() ? DEFAULT_NATIVE_BACKEND_URL : '';
 }
 
 export function isStaticGithubPagesWithoutBackend(): boolean {

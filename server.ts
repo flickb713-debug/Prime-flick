@@ -182,6 +182,9 @@ async function startServer() {
       'https://prime-flick-47b80.web.app',
       'https://prime-flick-47b80.firebaseapp.com',
       'https://ais-pre-ta5pvrtyhv27cyjabj7mjg-402179108700.asia-northeast1.run.app',
+      'https://localhost',
+      'capacitor://localhost',
+      'http://localhost',
     ]);
     const configuredAppUrl = process.env.APP_URL?.trim().replace(/\/+$/, '');
     if (configuredAppUrl) {

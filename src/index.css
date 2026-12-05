@@ -136,6 +136,15 @@
   will-change: transform, opacity;
 }
 
+@keyframes pfSplashProgress {
+  0% {
+    width: 12%;
+  }
+  100% {
+    width: 100%;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .pf-anim-logo,
   .pf-anim-title,
@@ -149,3 +158,11 @@
   }
 }
 
+/* Native Android / standalone PWA safe-area spacing */
+.pf-safe-top {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.pf-safe-bottom {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}

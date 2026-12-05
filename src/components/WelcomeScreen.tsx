@@ -3,6 +3,7 @@ import { AlertCircle, Loader2, ShieldCheck } from 'lucide-react';
 import { useGuild } from '../context/GuildContext';
 import { CrimsonParticlesCanvas } from './CrimsonParticlesCanvas';
 import { PrimeFlickEmblem } from './PrimeFlickLogo';
+import { PWAInstallButton } from './PWAInstallButton';
 
 export function WelcomeScreen() {
   const { signingIn, authError, signInGoogle, siteConfig } = useGuild();
@@ -119,6 +120,8 @@ export function WelcomeScreen() {
             )}
             <span>{signingIn ? 'Connecting with Google...' : 'Continue with Google'}</span>
           </button>
+
+          <PWAInstallButton variant="welcome" />
 
           <div className="flex items-center justify-center gap-2 text-[11px] text-zinc-500">
             <ShieldCheck className="w-3.5 h-3.5 text-[#DC143C] shrink-0" />

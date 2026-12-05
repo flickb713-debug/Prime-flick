@@ -1,18 +1,23 @@
-import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   getRedirectResult,
+  GoogleAuthProvider,
   onAuthStateChanged,
+  signInWithCredential,
   signInWithPopup,
   signInWithRedirect,
   signOut,
   type User,
 } from 'firebase/auth';
+import { SocialLogin } from '@capgo/capacitor-social-login';
 import {
   auth,
+  firebaseConfig,
   firebaseInitError,
   googleProvider,
   testFirestoreConnection,
 } from '../lib/firebase';
+import { initializeNativeShell, isNativeApp } from '../lib/nativePlatform';
 import { DEFAULT_SITE_CONFIG } from '../lib/defaultSiteConfig';
 import {
   DEFAULT_GUILD_SETTINGS,
@@ -88,6 +93,7 @@ interface GuildContextValue {
   toggleTheme: () => void;
   activePage: NavPage;
   setActivePage: (page: NavPage) => void;
+  navigateBack: () => boolean;
   sidebarOpen: boolean;
   setSidebarOpen: (open: boolean) => void;
   toggleSidebar: () => void;
@@ -158,7 +164,37 @@ export function GuildProvider({ children }: { children: React.ReactNode }) {
     }
   });
 
-  const [activePage, setActivePage] = useState<NavPage>('home');
+  const [activePage, setActivePageState] = useState<NavPage>(() => {
+    if (typeof window === 'undefined') return 'home';
+    const rawPage = new URLSearchParams(window.location.search).get('page');
+    const allowed: NavPage[] = ['home', 'player', 'leaderboard', 'chat', 'report', 'about'];
+    return allowed.includes(rawPage as NavPage) ? (rawPage as NavPage) : 'home';
+  });
+  const pageHistoryRef = useRef<NavPage[]>([]);
+  const nativeSocialInitRef = useRef(false);
+
+  const setActivePage = useCallback((nextPage: NavPage) => {
+    setActivePageState((prev) => {
+      if (prev === nextPage) return prev;
+      pageHistoryRef.current = [...pageHistoryRef.current.slice(-15), prev];
+      return nextPage;
+    });
+  }, []);
+
+  const navigateBack = useCallback((): boolean => {
+    const stack = pageHistoryRef.current;
+    if (stack.length > 0) {
+      const prevPage = stack[stack.length - 1];
+      pageHistoryRef.current = stack.slice(0, -1);
+      setActivePageState(prevPage);
+      return true;
+    }
+    if (activePage !== 'home') {
+      setActivePageState('home');
+      return true;
+    }
+    return false;
+  }, [activePage]);
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => {
     if (typeof window !== 'undefined') {
       return window.innerWidth >= 1024;
@@ -237,6 +273,8 @@ export function GuildProvider({ children }: { children: React.ReactNode }) {
     if (metaDesc && siteConfig.seo.metaDescription) {
       metaDesc.setAttribute('content', siteConfig.seo.metaDescription);
     }
+
+    void initializeNativeShell(theme);
 
     try {
       localStorage.setItem('pf_theme', theme);
@@ -612,6 +650,39 @@ export function GuildProvider({ children }: { children: React.ReactNode }) {
     setAuthError(null);
     setSigningIn(true);
     try {
+      if (isNativeApp()) {
+        const webClientId = firebaseConfig?.oAuthClientId?.trim();
+        if (!webClientId) {
+          throw new Error('Firebase Web OAuth Client ID is missing for native Android Google Sign-In.');
+        }
+        if (!nativeSocialInitRef.current) {
+          await SocialLogin.initialize({
+            google: {
+              webClientId,
+              mode: 'online',
+            },
+          });
+          nativeSocialInitRef.current = true;
+        }
+        const loginResponse = await SocialLogin.login({
+          provider: 'google',
+          options: {
+            style: 'standard',
+            scopes: ['email', 'profile'],
+          },
+        });
+        const idToken =
+          loginResponse.result.responseType === 'online' ? loginResponse.result.idToken : null;
+        if (!idToken) {
+          throw new Error(
+            'Android Google Sign-In did not return an ID token. Verify your Android SHA-1 fingerprint and OAuth client ID in Firebase Console.'
+          );
+        }
+        const credential = GoogleAuthProvider.credential(idToken);
+        await signInWithCredential(auth, credential);
+        return;
+      }
+
       await signInWithPopup(auth, googleProvider);
     } catch (error) {
       const code =
@@ -621,6 +692,7 @@ export function GuildProvider({ children }: { children: React.ReactNode }) {
       const insideIframe = typeof window !== 'undefined' && window.self !== window.top;
 
       if (
+        !isNativeApp() &&
         !insideIframe &&
         (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment')
       ) {
@@ -645,6 +717,9 @@ export function GuildProvider({ children }: { children: React.ReactNode }) {
     if (user?.uid) {
       await removeChatPresence(user.uid);
     }
+    if (isNativeApp()) {
+      await SocialLogin.logout({ provider: 'google' }).catch(() => undefined);
+    }
     await signOut(auth);
     setIsOwner(false);
     setUserProfile(null);
@@ -655,8 +730,9 @@ export function GuildProvider({ children }: { children: React.ReactNode }) {
     setMyNotifications([]);
     setOwnerChatMessages([]);
     setActivityLogs([]);
+    pageHistoryRef.current = [];
     if (activePage === 'admin' || activePage === 'my_reports') {
-      setActivePage('home');
+      setActivePageState('home');
     }
   };
 
@@ -681,6 +757,7 @@ export function GuildProvider({ children }: { children: React.ReactNode }) {
         toggleTheme,
         activePage,
         setActivePage,
+        navigateBack,
         sidebarOpen,
         setSidebarOpen,
         toggleSidebar,

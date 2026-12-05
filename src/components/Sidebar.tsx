@@ -21,8 +21,10 @@ import {
 import { useGuild } from '../context/GuildContext';
 import { resolvePublicAssetUrl } from '../lib/apiConfig';
 import { PRIME_FLICK_WHATSAPP_URL } from '../lib/guildService';
+import { isNativeApp, openExternalUrl } from '../lib/nativePlatform';
 import type { NavPage, SiteConfig } from '../types/guild';
 import { PrimeFlickEmblem } from './PrimeFlickLogo';
+import { PWAInstallButton } from './PWAInstallButton';
 
 const NAV_ICONS: Record<'home' | 'player' | 'leaderboard' | 'chat' | 'report' | 'about', React.ComponentType<{ className?: string }>> = {
   home: Home,
@@ -237,6 +239,10 @@ export function Sidebar({
               if (typeof window !== 'undefined' && window.innerWidth < 1024) {
                 setSidebarOpen(false);
               }
+              if (isNativeApp()) {
+                e.preventDefault();
+                void openExternalUrl(whatsappUrl);
+              }
             }}
             className="w-full min-h-[44px] px-3 py-2.5 rounded-xl flex items-center gap-3 text-sm font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-200/60 dark:hover:bg-[#303030] transition-colors duration-150"
           >
@@ -270,6 +276,17 @@ export function Sidebar({
       </div>
 
       <div className="pt-3 border-t border-zinc-200 dark:border-[#3A3A3A] space-y-1.5">
+        {!embeddedPreview && (
+          <PWAInstallButton
+            variant="sidebar"
+            onActionTaken={() => {
+              if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+                setSidebarOpen(false);
+              }
+            }}
+          />
+        )}
+
         {!embeddedPreview && (
           <button
             type="button"

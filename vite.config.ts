@@ -5,8 +5,9 @@ import path from 'path';
 import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
+  const isCapacitorBuild = process.env.CAPACITOR_BUILD === 'true';
   return {
-    base: '/Prime-flick/',
+    base: isCapacitorBuild ? '/' : '/Prime-flick/',
     plugins: [
       react(),
       tailwindcss(),

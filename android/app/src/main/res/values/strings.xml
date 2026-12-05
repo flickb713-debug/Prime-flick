@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">PRIME FLICK</string>
+    <string name="title_activity_main">PRIME FLICK</string>
+    <string name="package_name">app.primeflick.guild</string>
+    <string name="custom_url_scheme">app.primeflick.guild</string>
+</resources>

@@ -21,6 +21,7 @@ import { GuildMemberOnboardingModal } from './components/GuildMemberOnboardingMo
 import { HomePage } from './components/HomePage';
 import { LeaderboardPage } from './components/LeaderboardPage';
 import { MyReportsPage } from './components/MyReportsPage';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { PendingVerificationScreen } from './components/PendingVerificationScreen';
 import { PlayerIdSetupScreen } from './components/PlayerIdSetupScreen';
 import { PlayerPage } from './components/PlayerPage';
@@ -29,8 +30,10 @@ import { ReportCenterPage } from './components/ReportCenterPage';
 import { Sidebar } from './components/Sidebar';
 import { SignOutConfirmModal } from './components/SignOutConfirmModal';
 import { SiteFooter } from './components/SiteFooter';
+import { SplashScreenOverlay } from './components/SplashScreenOverlay';
 import { WelcomeScreen } from './components/WelcomeScreen';
 import { GuildProvider, useGuild } from './context/GuildContext';
+import { useAndroidBackNavigation } from './hooks/useAndroidBackNavigation';
 import { resolvePublicAssetUrl } from './lib/apiConfig';
 
 function PrimeFlickShell() {
@@ -39,8 +42,16 @@ function PrimeFlickShell() {
     toggleTheme,
     activePage,
     setActivePage,
+    navigateBack,
     sidebarOpen,
+    setSidebarOpen,
     toggleSidebar,
+    discordModalOpen,
+    closeDiscordModal,
+    onboardingModalOpen,
+    setOnboardingModalOpen,
+    signOutConfirmOpen,
+    cancelSignOut,
     firestoreError,
     startupError,
     authError,
@@ -58,12 +69,38 @@ function PrimeFlickShell() {
     membersLoaded,
     userProfileLoaded,
     ownerBypassedOnboarding,
-    setOnboardingModalOpen,
   } = useGuild();
 
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [headerAvatarFailed, setHeaderAvatarFailed] = useState(false);
   const profileMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useAndroidBackNavigation(() => {
+    if (signOutConfirmOpen) {
+      cancelSignOut();
+      return true;
+    }
+    if (discordModalOpen) {
+      closeDiscordModal();
+      return true;
+    }
+    if (onboardingModalOpen) {
+      setOnboardingModalOpen(false);
+      return true;
+    }
+    if (profileMenuOpen) {
+      setProfileMenuOpen(false);
+      return true;
+    }
+    if (sidebarOpen && typeof window !== 'undefined' && window.innerWidth < 1024) {
+      setSidebarOpen(false);
+      return true;
+    }
+    if (user || activePage === 'admin') {
+      return navigateBack();
+    }
+    return false;
+  });
 
   const activeAvatarRaw =
     verifiedMember?.avatarUrl || userProfile?.freeFireProfile?.avatarUrl || null;
@@ -519,7 +556,9 @@ export default function App() {
   return (
     <ErrorBoundary>
       <GuildProvider>
+        <SplashScreenOverlay />
         <PrimeFlickShell />
+        <OfflineIndicator />
       </GuildProvider>
     </ErrorBoundary>
   );

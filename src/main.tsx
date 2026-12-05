@@ -1,3 +1,4 @@
+import { Capacitor } from '@capacitor/core';
 import { createRoot } from 'react-dom/client';
 import './index.css';
 
@@ -54,6 +55,27 @@ window.addEventListener('unhandledrejection', (event) => {
   }
 });
 
+async function registerPwaServiceWorker(): Promise<void> {
+  if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
+  try {
+    if (Capacitor.isNativePlatform()) return;
+  } catch {
+    // ignore
+  }
+  if (!window.location.protocol.startsWith('http')) return;
+  const isLocalhost =
+    window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+  if (window.location.protocol !== 'https:' && !isLocalhost) return;
+
+  const base = (import.meta.env.BASE_URL || '/').replace(/\/?$/, '/');
+  const swUrl = `${base}sw.js`;
+  try {
+    await navigator.serviceWorker.register(swUrl, { scope: base });
+  } catch (err) {
+    console.warn('Service worker registration notice:', err);
+  }
+}
+
 async function bootstrap(): Promise<void> {
   try {
     const rootElement = document.getElementById('root');
@@ -64,6 +86,7 @@ async function bootstrap(): Promise<void> {
     const { default: App } = await import('./App.tsx');
     createRoot(rootElement).render(<App />);
     mounted = true;
+    void registerPwaServiceWorker();
   } catch (err) {
     const msg =
       err instanceof Error
@@ -75,3 +98,4 @@ async function bootstrap(): Promise<void> {
 }
 
 void bootstrap();
+
