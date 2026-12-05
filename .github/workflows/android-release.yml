@@ -94,8 +94,9 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon
 
-      - name: Print APK Signing SHA-1 / SHA-256
+      - name: Verify Release APK signature and print SHA-1 / SHA-256
         run: |
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose android/app/build/outputs/apk/release/app-release.apk
           {
             echo "### Android Release APK Signing Certificate"
             echo "Register this **SHA-1** and **SHA-256** in Firebase Console -> Project Settings -> Android app (\`com.flickwebstudio.primeflick\`) so Google Sign-In works on this build:"
@@ -110,5 +111,6 @@ jobs:
         with:
           name: PRIME-FLICK-Android-Release.apk
           path: android/app/build/outputs/apk/release/app-release.apk
+          compression-level: 0
           if-no-files-found: error
           retention-days: 30
