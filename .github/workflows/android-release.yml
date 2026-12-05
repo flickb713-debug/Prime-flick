@@ -1,16 +1,18 @@
-name: Build PRIME FLICK Android APK
+name: Build Android Release APK
 
 on:
   push:
     branches:
       - main
+    tags:
+      - 'v*'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  build-android-apk:
+  build-release-apk:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -57,16 +59,16 @@ jobs:
       - name: Sync Capacitor Android project
         run: npx cap sync android
 
-      - name: Build Debug APK
+      - name: Build Release APK
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew assembleRelease --no-daemon
 
-      - name: Upload Debug APK artifact
+      - name: Upload Release APK artifact
         uses: actions/upload-artifact@v7
         with:
-          name: PRIME-FLICK-Android.apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: PRIME-FLICK-Android-Release.apk
+          path: android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 30
