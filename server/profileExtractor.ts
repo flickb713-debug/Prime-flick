@@ -8,7 +8,11 @@ import {
   validateUploadedImagePayload,
 } from './ownerAiCommands.ts';
 import {
+  locateOrRefineSquareAvatarWithPixels,
+} from './avatarCvLocator.ts';
+import {
   buildHeaderRoiBox,
+  computeBoxIoU,
   mapSubBoxToOriginal,
   normalizeSquareAvatarBox,
   parseRawBoundingBox,
@@ -24,12 +28,14 @@ export interface ProfileOtherDetails {
   rank: string | null;
   signature: string | null;
   extraInfo: string | null;
+  totalGlory?: number | null;
 }
 
 export interface ExtractedProfileOutcome {
   ign: string | null;
   uid: string | null;
   level: number | null;
+  totalGlory?: number | null;
   avatarBox: BoundingBoxPercent | null;
   bannerBox: BoundingBoxPercent | null;
   croppedAvatarDataUrl: string | null;
@@ -140,24 +146,43 @@ function cleanOptionalText(val: unknown, maxLen: number): string | null {
   return trimmed;
 }
 
-function parseOtherDetails(raw: unknown): ProfileOtherDetails | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const od = raw as Record<string, unknown>;
+function parseOptionalInteger(val: unknown, max = 999999999): number | null {
+  if (typeof val === 'number' && Number.isFinite(val) && val >= 0 && val <= max) {
+    return Math.round(val);
+  }
+  if (typeof val === 'string') {
+    const cleaned = val.replace(/,/g, '').trim();
+    if (/^\d{1,10}$/.test(cleaned)) {
+      const n = Number(cleaned);
+      if (Number.isFinite(n) && n >= 0 && n <= max) return Math.round(n);
+    }
+  }
+  return null;
+}
+
+function parseOtherDetails(raw: unknown, topLevelGlory?: unknown): ProfileOtherDetails | null {
+  const od = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
   const guildName = cleanOptionalText(od.guildName, 64);
-  const likes =
-    typeof od.likes === 'number' && Number.isFinite(od.likes) && od.likes >= 0
-      ? Math.round(od.likes)
-      : typeof od.likes === 'string' && /^\d{1,9}$/.test(od.likes.replace(/,/g, '').trim())
-        ? Number(od.likes.replace(/,/g, '').trim())
-        : null;
+  const likes = parseOptionalInteger(od.likes);
   const rank = cleanOptionalText(od.rank, 64);
   const signature = cleanOptionalText(od.signature, 160);
   const extraInfo = cleanOptionalText(od.extraInfo, 180);
+  const totalGlory =
+    parseOptionalInteger(topLevelGlory) ??
+    parseOptionalInteger(od.totalGlory) ??
+    parseOptionalInteger(od.glory);
 
-  if (!guildName && likes === null && !rank && !signature && !extraInfo) {
+  if (!guildName && likes === null && !rank && !signature && !extraInfo && totalGlory === null) {
     return null;
   }
-  return { guildName, likes, rank, signature, extraInfo };
+  return {
+    guildName,
+    likes,
+    rank,
+    signature,
+    extraInfo,
+    ...(totalGlory !== null ? { totalGlory } : {}),
+  };
 }
 
 function parseConfidenceValue(raw: unknown): number | null {
@@ -308,7 +333,7 @@ export async function cropValidatedRegionsWithSharp(
   );
 
   let bannerOut: { buffer: Buffer; dataUrl: string; width: number; height: number } | null = null;
-  if (banW >= 45 && banH >= 16 && banW >= banH * 1.25) {
+  if (banW >= 40 && banH >= 14 && banW >= banH * 1.15) {
     const scale = Math.min(900 / banW, 300 / banH, 1.5);
     const outW = Math.max(80, Math.round(banW * scale));
     const outH = Math.max(24, Math.round(banH * scale));
@@ -476,10 +501,11 @@ export async function extractAndVerifyFreeFireProfile(params: {
                   'CRITICAL FREE FIRE UI LAYOUT RULES:\n' +
                   '1. "headerPanelBox": The player information panel/card (typically TOP-RIGHT in landscape screenshots, or upper profile card in portrait screenshots) containing the player name, level (Lv.XX), UID, and banner.\n' +
                   '2. "nicknameBox": Tight bounding box around ONLY the player name / IGN text inside "headerPanelBox".\n' +
-                  '3. "avatarBox": Tight JSON bounding box {"x":0.0,"y":0.0,"width":0.0,"height":0.0} (normalized 0..1 or 0..100 or 0..1000) around ONLY the SMALL SQUARE profile avatar picture with its decorative border located inside the player info panel IMMEDIATELY TO THE LEFT of "nicknameBox" (and above or beside player level). Keep the complete decorative square frame intact.\n' +
+                  '3. "avatarBox": Tight JSON bounding box {"x":0.0,"y":0.0,"width":0.0,"height":0.0} (normalized 0..1 or 0..100 or 0..1000) around ONLY the SMALL SQUARE profile avatar picture with its decorative border located inside the player info panel IMMEDIATELY TO THE LEFT of "nicknameBox" (and above or beside player level Lv.XX — include the full square frame even if Lv.XX slightly overlaps the bottom corner). Keep the complete decorative square frame intact.\n' +
                   '4. "bannerBox": Tight bounding box around the wide horizontal nameplate banner strip in the player info card.\n' +
                   '5. "characterBox": The LARGE central 3D character standing in the middle/left — NEVER confuse with avatarBox! Also NEVER select pet, guild logo, rank tier badge, weapon image, or background artwork as avatarBox.\n' +
-                  'Return STRICT JSON: { "isFreeFireProfile": boolean, "ign": string|null, "uid": string|null, "level": number|null, "characterBox": box|null, "headerPanelBox": box|null, "nicknameBox": box|null, "avatarBox": box|null, "bannerBox": box|null, "avatarConfidence": number, "otherDetails": { "guildName": string|null, "likes": number|null, "rank": string|null, "signature": string|null, "extraInfo": string|null }, "clarityReason": string|null, "certain": boolean }.',
+                  '6. "totalGlory": Total Glory / Guild Glory numeric score if visible on screen (else null).\n' +
+                  'Return STRICT JSON: { "isFreeFireProfile": boolean, "ign": string|null, "uid": string|null, "level": number|null, "totalGlory": number|null, "characterBox": box|null, "headerPanelBox": box|null, "nicknameBox": box|null, "avatarBox": box|null, "bannerBox": box|null, "avatarConfidence": number, "otherDetails": { "guildName": string|null, "likes": number|null, "totalGlory": number|null, "rank": string|null, "signature": string|null, "extraInfo": string|null }, "clarityReason": string|null, "certain": boolean }.',
               },
               {
                 type: 'image_url',
@@ -497,14 +523,14 @@ export async function extractAndVerifyFreeFireProfile(params: {
   let stage1 = await runStage1(false);
   let parsed1 = extractJsonFromModelText(stage1.content || '{}');
 
-  let coarseAvatarRaw = parseRawBoundingBox(parsed1.avatarBox, dims);
+  let coarseAvatarRaw = parseRawBoundingBox(parsed1.avatarBox, dims, { isSquareHint: true });
   let coarseBannerRaw = parseRawBoundingBox(parsed1.bannerBox, dims);
 
   if (!coarseAvatarRaw) {
     try {
       stage1 = await runStage1(true);
       parsed1 = extractJsonFromModelText(stage1.content || '{}');
-      coarseAvatarRaw = parseRawBoundingBox(parsed1.avatarBox, dims);
+      coarseAvatarRaw = parseRawBoundingBox(parsed1.avatarBox, dims, { isSquareHint: true });
       coarseBannerRaw = parseRawBoundingBox(parsed1.bannerBox, dims);
     } catch {
       // ignore retry exception
@@ -540,13 +566,15 @@ export async function extractAndVerifyFreeFireProfile(params: {
       'none',
     ].includes(rawIgn.toLowerCase());
   const uidValid = rawUid.length >= 5 && rawUid.length <= 15;
-  const otherDetails = parseOtherDetails(parsed1.otherDetails);
+  const otherDetails = parseOtherDetails(parsed1.otherDetails, parsed1.totalGlory ?? parsed1.glory);
+  const totalGlory = otherDetails?.totalGlory ?? null;
 
   if (!isFreeFireProfile || !ignValid || !uidValid) {
     return {
       ign: ignValid ? rawIgn : null,
       uid: uidValid ? rawUid : null,
       level: rawLevel,
+      totalGlory,
       avatarBox: null,
       bannerBox: null,
       croppedAvatarDataUrl: null,
@@ -563,7 +591,7 @@ export async function extractAndVerifyFreeFireProfile(params: {
           ? 'This image does not appear to be a Free Fire player profile screen.'
           : 'Your Free Fire player name or numeric UID could not be read clearly. Please upload a clearer Free Fire profile screenshot.'),
       certain: false,
-      modelUsed: `${stage1.modelUsed}#v4`,
+      modelUsed: `${stage1.modelUsed}#v5`,
     };
   }
 
@@ -595,7 +623,7 @@ export async function extractAndVerifyFreeFireProfile(params: {
   const isLandscape = dims.width >= dims.height;
   const defaultHeaderRoi: BoundingBoxPercent = isLandscape
     ? { x: 35, y: 0, width: 65, height: 55 }
-    : { x: 0, y: 0, width: 100, height: 55 };
+    : { x: 0, y: 0, width: 100, height: 70 };
 
   const roiBox =
     buildHeaderRoiBox([
@@ -674,7 +702,7 @@ export async function extractAndVerifyFreeFireProfile(params: {
         nicknameBox = mappedNickname;
       }
 
-      const subAvatar = parseRawBoundingBox(parsed2.avatarBox, roiDims);
+      const subAvatar = parseRawBoundingBox(parsed2.avatarBox, roiDims, { isSquareHint: true });
       const subBanner = parseRawBoundingBox(parsed2.bannerBox, roiDims);
 
       const mappedBanner = subBanner ? mapSubBoxToOriginal(subBanner, roiBox) : null;
@@ -711,6 +739,38 @@ export async function extractAndVerifyFreeFireProfile(params: {
     }
   }
 
+  // Dynamic Pixel CV Square Avatar Locator & Border Refiner:
+  // Recovers avatarBox if Vision missed or mis-sized it, or snaps to the exact decorative square border
+  let cvVerified = false;
+  try {
+    const cvCandidate = await locateOrRefineSquareAvatarWithPixels(normBuf, dims, {
+      avatarBoxHint: finalAvatarBox || coarseAvatarRaw,
+      nicknameBox,
+      bannerBox: finalBannerBox || coarseBannerRaw,
+      headerPanelBox,
+      characterBox,
+    });
+    if (cvCandidate && cvCandidate.box) {
+      if (!finalAvatarBox) {
+        finalAvatarBox = cvCandidate.box;
+        avatarRejectReason = undefined;
+        cvVerified = true;
+        if (refinedConfidence === null || refinedConfidence < 0.65) {
+          refinedConfidence = 0.78;
+        }
+      } else {
+        const iouWithVision = computeBoxIoU(finalAvatarBox, cvCandidate.box);
+        if (iouWithVision >= 0.35 || (refinedConfidence !== null && refinedConfidence < 0.72 && cvCandidate.score >= 30)) {
+          finalAvatarBox = cvCandidate.box;
+          avatarRejectReason = undefined;
+          cvVerified = true;
+        }
+      }
+    }
+  } catch {
+    // Non-fatal CV fallback
+  }
+
   const finalAvatarVerified = validateAvatarBoxGeometry(finalAvatarBox, dims, {
     characterBox,
     headerPanelBox,
@@ -718,11 +778,12 @@ export async function extractAndVerifyFreeFireProfile(params: {
     bannerBox: finalBannerBox,
   });
 
-  if (refinedConfidence !== null && refinedConfidence < 0.45) {
+  if (refinedConfidence !== null && refinedConfidence < 0.45 && !cvVerified) {
     return {
       ign: rawIgn,
       uid: rawUid,
       level: rawLevel,
+      totalGlory,
       avatarBox: null,
       bannerBox: finalBannerBox || null,
       croppedAvatarDataUrl: null,
@@ -734,32 +795,48 @@ export async function extractAndVerifyFreeFireProfile(params: {
       otherDetails,
       isFreeFireProfile: true,
       clarityReason:
-        'Avatar detection confidence was too low. Please upload a clearer Free Fire profile screenshot showing your top-right info card and the small square avatar left of your name.',
+        'Avatar detection confidence was too low. Please upload a clearer Free Fire profile screenshot showing your info card and the small square avatar left of your name.',
       certain: false,
-      modelUsed: `${activeModelUsed}#v4`,
+      modelUsed: `${activeModelUsed}#v5`,
     };
   }
 
-  // Fallback horizontal banner strip anchored to verified avatar & nickname when banner wasn't isolated separately
+  // Fallback horizontal banner strip computed in PIXEL space (portrait & landscape safe) anchored to verified avatar & nickname
   if (!finalBannerBox && finalAvatarVerified.valid && finalAvatarVerified.box) {
     const av = finalAvatarVerified.box;
-    const anchorRight = nicknameBox
-      ? Math.min(99, Math.max(av.x + av.width * 3.2, nicknameBox.x + nicknameBox.width + 12))
-      : Math.min(99, av.x + Math.max(24, av.width * 3.5));
-    const headerFallback: BoundingBoxPercent =
-      headerPanelBox && headerPanelBox.width >= av.width * 1.4
-        ? {
-            x: headerPanelBox.x,
-            y: Math.max(0, Math.min(av.y, headerPanelBox.y)),
-            width: Math.min(58, headerPanelBox.width),
-            height: Math.min(26, Math.max(12, av.height * 1.3)),
-          }
-        : {
-            x: Math.max(0, av.x - 1),
-            y: Math.max(0, av.y - 1),
-            width: Math.max(20, Math.min(55, anchorRight - Math.max(0, av.x - 1))),
-            height: Math.min(24, Math.max(10, av.height * 1.25)),
-          };
+    const avPxX = (av.x / 100) * dims.width;
+    const avPxY = (av.y / 100) * dims.height;
+    const avPxW = Math.max(12, (av.width / 100) * dims.width);
+    const avPxH = Math.max(12, (av.height / 100) * dims.height);
+
+    const banPxX = headerPanelBox && headerPanelBox.width >= av.width * 1.4
+      ? Math.max(0, Math.round((headerPanelBox.x / 100) * dims.width))
+      : Math.max(0, Math.round(avPxX - avPxW * 0.12));
+    const banPxY = Math.max(0, Math.round(avPxY - avPxH * 0.08));
+    const banPxH = Math.max(24, Math.min(dims.height - banPxY, Math.round(avPxH * 1.24)));
+
+    const nickRightPx = nicknameBox ? ((nicknameBox.x + nicknameBox.width) / 100) * dims.width + avPxW * 1.2 : 0;
+    const panelRightPx = headerPanelBox && headerPanelBox.width >= av.width * 1.4
+      ? ((headerPanelBox.x + headerPanelBox.width) / 100) * dims.width
+      : 0;
+    const minBanPxW = Math.max(Math.round(banPxH * 2.15), Math.round(avPxW * 2.4));
+    const desiredRightPx = Math.max(
+      banPxX + minBanPxW,
+      nickRightPx,
+      panelRightPx,
+      avPxX + avPxW * 3.6
+    );
+    const maxAllowedRightPx = Math.min(dims.width * 0.99, banPxX + dims.width * 0.62);
+    const finalRightPx = Math.min(maxAllowedRightPx, desiredRightPx);
+    const banPxW = Math.max(minBanPxW, Math.min(dims.width - banPxX, Math.round(finalRightPx - banPxX)));
+
+    const headerFallback: BoundingBoxPercent = {
+      x: Number(((banPxX / dims.width) * 100).toFixed(2)),
+      y: Number(((banPxY / dims.height) * 100).toFixed(2)),
+      width: Number(Math.min(100 - (banPxX / dims.width) * 100, (banPxW / dims.width) * 100).toFixed(2)),
+      height: Number(Math.min(100 - (banPxY / dims.height) * 100, (banPxH / dims.height) * 100).toFixed(2)),
+    };
+
     const fallbackBannerCheck = validateBannerBoxGeometry(
       headerFallback,
       dims,
@@ -783,6 +860,7 @@ export async function extractAndVerifyFreeFireProfile(params: {
       ign: rawIgn,
       uid: rawUid,
       level: rawLevel,
+      totalGlory,
       avatarBox: null,
       bannerBox: finalBannerVerified.box || null,
       croppedAvatarDataUrl: null,
@@ -796,9 +874,9 @@ export async function extractAndVerifyFreeFireProfile(params: {
       clarityReason:
         finalAvatarVerified.reason ||
         avatarRejectReason ||
-        'Could not locate the small square avatar left of your player name. Please upload a clearer Free Fire profile screenshot.',
+        'Could not locate the small square avatar left of your player name. Use Select Avatar Manually or upload a clearer screenshot.',
       certain: false,
-      modelUsed: `${activeModelUsed}#v4`,
+      modelUsed: `${activeModelUsed}#v5`,
     };
   }
 
@@ -807,6 +885,7 @@ export async function extractAndVerifyFreeFireProfile(params: {
       ign: rawIgn,
       uid: rawUid,
       level: rawLevel,
+      totalGlory,
       avatarBox: finalAvatarVerified.box,
       bannerBox: null,
       croppedAvatarDataUrl: null,
@@ -820,9 +899,9 @@ export async function extractAndVerifyFreeFireProfile(params: {
       clarityReason:
         finalBannerVerified.reason ||
         bannerRejectReason ||
-        'Could not isolate the profile info banner around your avatar. Please upload a clearer Free Fire profile screenshot.',
+        'Could not isolate the profile info banner around your avatar. Use Select Avatar Manually or upload a clearer screenshot.',
       certain: false,
-      modelUsed: `${activeModelUsed}#v4`,
+      modelUsed: `${activeModelUsed}#v5`,
     };
   }
 
@@ -839,6 +918,7 @@ export async function extractAndVerifyFreeFireProfile(params: {
       ign: rawIgn,
       uid: rawUid,
       level: rawLevel,
+      totalGlory,
       avatarBox: normalizedAvatarBox,
       bannerBox: finalBannerVerified.box,
       croppedAvatarDataUrl: crops.avatar?.dataUrl || null,
@@ -850,10 +930,10 @@ export async function extractAndVerifyFreeFireProfile(params: {
       otherDetails,
       isFreeFireProfile: true,
       clarityReason: !crops.avatar
-        ? 'Extracted avatar crop was blank or invalid. Please upload another screenshot.'
+        ? 'Extracted avatar crop was blank or invalid. Please adjust manually or upload another screenshot.'
         : 'Extracted profile banner crop was invalid.',
       certain: false,
-      modelUsed: `${activeModelUsed}#v4`,
+      modelUsed: `${activeModelUsed}#v5`,
     };
   }
 
@@ -889,7 +969,7 @@ export async function extractAndVerifyFreeFireProfile(params: {
                 text:
                   `Verify the avatar extraction for Free Fire Player "${rawIgn}" (UID: ${rawUid}):\n` +
                   '- "1. PROFILE CARD CONTEXT": Does the RED BOX highlight ONLY the small square avatar icon immediately to the LEFT of the player name?\n' +
-                  '- "2. EXTRACTED AVATAR": Must show ONLY that complete square avatar icon (with its decorative frame). Set "avatarIsValidSquareIcon": false if it shows a standing 3D character, pet, guild logo, rank icon, banner text, or background art.\n' +
+                  '- "2. EXTRACTED AVATAR": Must show that square profile avatar icon with its decorative frame (a small Lv.XX corner badge overlapping the bottom edge is normal in Free Fire MAX and is STILL valid). Set "avatarIsValidSquareIcon": false ONLY if it shows the large standing central 3D character, pet, guild logo, rank tier icon alone, banner text only, or blank background.\n' +
                   '- "3. PROFILE BANNER": Wide horizontal nameplate banner strip.\n' +
                   'Return STRICT JSON: { "isLeftOfPlayerName": boolean, "avatarIsValidSquareIcon": boolean, "bannerIsValidWideStrip": boolean, "cropsAreDistinct": boolean, "reason": string|null }',
               },
@@ -937,6 +1017,7 @@ export async function extractAndVerifyFreeFireProfile(params: {
       ign: rawIgn,
       uid: rawUid,
       level: rawLevel,
+      totalGlory,
       avatarBox: normalizedAvatarBox,
       bannerBox: finalBannerVerified.box,
       croppedAvatarDataUrl: null,
@@ -947,9 +1028,9 @@ export async function extractAndVerifyFreeFireProfile(params: {
       bannerHeight: null,
       otherDetails,
       isFreeFireProfile: true,
-      clarityReason: `${rejectReason} Please upload another clear Free Fire profile screenshot.`,
+      clarityReason: `${rejectReason} Adjust using Select Avatar Manually or upload a clearer screenshot.`,
       certain: false,
-      modelUsed: `${activeModelUsed}#v4`,
+      modelUsed: `${activeModelUsed}#v5`,
     };
   }
 
@@ -957,6 +1038,7 @@ export async function extractAndVerifyFreeFireProfile(params: {
     ign: rawIgn,
     uid: rawUid,
     level: rawLevel,
+    totalGlory,
     avatarBox: normalizedAvatarBox,
     bannerBox: finalBannerVerified.box,
     croppedAvatarDataUrl: crops.avatar.dataUrl,
@@ -969,7 +1051,7 @@ export async function extractAndVerifyFreeFireProfile(params: {
     isFreeFireProfile: true,
     clarityReason: null,
     certain: true,
-    modelUsed: `${activeModelUsed}#v4`,
+    modelUsed: `${activeModelUsed}#v5`,
   };
 }
 

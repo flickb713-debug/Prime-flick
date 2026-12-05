@@ -236,12 +236,12 @@ export function PlayerRequestsView({ onFeedback }: PlayerRequestsViewProps) {
     setUploadingKey(key);
     onFeedback(null);
     try {
-      const dataUrl = await compressStaffImage(file, field === 'avatarUrl' ? 420 : 1200);
+      const dataUrl = await compressStaffImage(file, field === 'avatarUrl' ? 320 : 880);
       const url = await uploadImageAsset(
         dataUrl,
         field === 'avatarUrl' ? 'avatars' : 'banners',
         req.uid || req.id,
-        { requireStorage: true }
+        { requireStorage: false }
       );
       if (!url) throw new Error('Unable to prepare uploaded image.');
       updateField(req, field, url);

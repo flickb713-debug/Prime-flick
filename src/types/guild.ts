@@ -67,6 +67,7 @@ export interface FreeFireProfileOtherDetails {
   guildName?: string | null;
   likes?: number | null;
   rank?: string | null;
+  totalGlory?: number | null;
   signature?: string | null;
   extraInfo?: string | null;
 }
@@ -346,6 +347,7 @@ export interface ProfileAnalysisResult {
   ign: string | null;
   uid: string | null;
   level: number | null;
+  totalGlory?: number | null;
   avatarBox: ProfileBoundingBox | null;
   bannerBox: ProfileBoundingBox | null;
   avatarCropMeta?: AvatarCropMeta | null;

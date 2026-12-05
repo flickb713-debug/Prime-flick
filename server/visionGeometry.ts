@@ -118,7 +118,8 @@ function parseNumericCoord(value: unknown): number | null {
 
 export function parseRawBoundingBox(
   rawBox: unknown,
-  dims?: ImageDimensions | null
+  dims?: ImageDimensions | null,
+  options?: { isSquareHint?: boolean; expectedScale?: 'auto' | '1000' }
 ): BoundingBoxPercent | null {
   if (!rawBox) return null;
 
@@ -126,7 +127,7 @@ export function parseRawBoundingBox(
   let y: number | null = null;
   let width: number | null = null;
   let height: number | null = null;
-  let is1000GridHint = false;
+  let is1000GridHint = options?.expectedScale === '1000';
 
   // Support [ymin, xmin, ymax, xmax] array format (common in Gemini/Groq vision outputs)
   if (Array.isArray(rawBox)) {
@@ -140,11 +141,11 @@ export function parseRawBoundingBox(
     y = Math.min(ymin, ymax);
     width = Math.abs(xmax - xmin);
     height = Math.abs(ymax - ymin);
-    is1000GridHint = Math.max(xmax, ymax) > 105 && Math.max(xmax, ymax) <= 1000;
+    is1000GridHint = is1000GridHint || (Math.max(xmax, ymax) > 105 && Math.max(xmax, ymax) <= 1005);
   } else if (typeof rawBox === 'object') {
     const obj = rawBox as Record<string, unknown>;
     if (Array.isArray(obj.box_2d)) {
-      return parseRawBoundingBox(obj.box_2d, dims);
+      return parseRawBoundingBox(obj.box_2d, dims, options);
     }
 
     const directX = parseNumericCoord(obj.x ?? obj.left);
@@ -190,33 +191,40 @@ export function parseRawBoundingBox(
     width *= 100;
     height *= 100;
   }
-  // Case 2: 0..1000 normalized coordinates when array/edge format or outside dims or without dims
-  else if (
-    maxCoord > 105 &&
-    maxCoord <= 1005 &&
-    (is1000GridHint ||
+  // Case 2 vs Case 3: Disambiguate 0..1000 grid vs raw pixel coordinates cleanly
+  else if (maxCoord > 105) {
+    const fits1000Grid = maxCoord <= 1005;
+    const exceedsImageDims =
       !dims ||
       dims.width <= 0 ||
       dims.height <= 0 ||
       x + width > dims.width * 1.02 ||
-      y + height > dims.height * 1.02)
-  ) {
-    x /= 10;
-    y /= 10;
-    width /= 10;
-    height /= 10;
-  }
-  // Case 3: Absolute pixel coordinates using image dimensions
-  else if (
-    dims &&
-    dims.width > 0 &&
-    dims.height > 0 &&
-    maxCoord > 105
-  ) {
-    x = (x / dims.width) * 100;
-    y = (y / dims.height) * 100;
-    width = (width / dims.width) * 100;
-    height = (height / dims.height) * 100;
+      y + height > dims.height * 1.02;
+
+    let use1000Grid = fits1000Grid && (is1000GridHint || exceedsImageDims);
+
+    // On square avatar hints where dims > 1000 (e.g. 1280x590 or 1080x2400), compare squareness under both scales
+    if (fits1000Grid && !use1000Grid && dims && dims.width > 0 && dims.height > 0 && options?.isSquareHint) {
+      const pxAspectAsPixels = width / height;
+      const pxAspectAs1000 = ((width / 1000) * dims.width) / Math.max(0.01, (height / 1000) * dims.height);
+      const pixelErr = Math.abs(Math.log(Math.max(0.01, pxAspectAsPixels)));
+      const grid1000Err = Math.abs(Math.log(Math.max(0.01, pxAspectAs1000)));
+      if (grid1000Err + 0.18 < pixelErr) {
+        use1000Grid = true;
+      }
+    }
+
+    if (use1000Grid) {
+      x /= 10;
+      y /= 10;
+      width /= 10;
+      height /= 10;
+    } else if (dims && dims.width > 0 && dims.height > 0) {
+      x = (x / dims.width) * 100;
+      y = (y / dims.height) * 100;
+      width = (width / dims.width) * 100;
+      height = (height / dims.height) * 100;
+    }
   }
 
   if (x < -3 || y < -3 || width < 0.5 || height < 0.5 || x + width > 106 || y + height > 106) {
@@ -460,7 +468,7 @@ export function validateAvatarBoxGeometry(
     }
 
     // Avatar must sit in the same horizontal header row as the player's name and level
-    const maxVerticalDelta = Math.max(16, Math.max(box.height, nick.height) * 1.9);
+    const maxVerticalDelta = Math.max(9, Math.min(20, Math.max(box.height * 0.95, nick.height * 2.4)));
     if (Math.abs(avCy - nickCy) > maxVerticalDelta) {
       return {
         valid: false,
@@ -470,7 +478,8 @@ export function validateAvatarBoxGeometry(
       };
     }
 
-    if (horizontalGapBetween(box, nick) > 28) {
+    const maxHorizontalGap = Math.max(10, Math.min(24, box.width * 1.45));
+    if (horizontalGapBetween(box, nick) > maxHorizontalGap) {
       return {
         valid: false,
         box: null,
@@ -493,8 +502,8 @@ export function validateAvatarBoxGeometry(
           box.x + box.width / 2 <= context.nicknameBox!.x + Math.max(4, context.nicknameBox!.width * 0.45) &&
           Math.abs(
             box.y + box.height / 2 - (context.nicknameBox!.y + context.nicknameBox!.height / 2)
-          ) <= Math.max(18, box.height * 2.0) &&
-          horizontalGapBetween(box, context.nicknameBox!) <= 28;
+          ) <= Math.max(9, box.height * 0.95) &&
+          horizontalGapBetween(box, context.nicknameBox!) <= Math.max(10, box.width * 1.25);
         const anchoredToBanner =
           Boolean(context.bannerBox) &&
           context.bannerBox!.width >= box.width * 1.4 &&
@@ -507,7 +516,7 @@ export function validateAvatarBoxGeometry(
         const avCenterY = box.y + box.height / 2;
         const insideTorsoBand =
           charBox.height >= 32 &&
-          Math.abs(avCenterY - charCenterY) < charBox.height * 0.28 &&
+          Math.abs(avCenterY - charCenterY) < charBox.height * 0.36 &&
           !insideHeaderPanel;
 
         if (insideTorsoBand || (!anchoredToNickname && !anchoredToBanner && !insideHeaderPanel)) {
@@ -560,7 +569,7 @@ export function validateBannerBoxGeometry(
   if (dims && dims.width > 0 && dims.height > 0) {
     const pxW = (box.width / 100) * dims.width;
     const pxH = (box.height / 100) * dims.height;
-    if (pxW < 45 || pxH < 16 || pxW < pxH * 1.25) {
+    if (pxW < 40 || pxH < 14 || pxW < pxH * 1.15) {
       return {
         valid: false,
         box: null,
@@ -579,10 +588,12 @@ export function validateBannerBoxGeometry(
   }
 
   if (avatarBox) {
+    const avWpx = dims ? (avatarBox.width / 100) * dims.width : avatarBox.width;
+    const banWpx = dims ? (box.width / 100) * dims.width : box.width;
     const nearlySameSize =
       Math.abs(box.width - avatarBox.width) < 4 && Math.abs(box.height - avatarBox.height) < 4;
     const iou = computeBoxIoU(box, avatarBox);
-    if (nearlySameSize || box.width < avatarBox.width * 1.35 || iou >= 0.7) {
+    if (nearlySameSize || banWpx < avWpx * 1.35 || iou >= 0.72) {
       return {
         valid: false,
         box: null,

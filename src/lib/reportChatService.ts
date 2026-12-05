@@ -12,7 +12,8 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import { getDownloadURL, ref as storageRef, uploadBytesResumable } from 'firebase/storage';
-import { auth, db, handleFirestoreError, OperationType, storage } from './firebase';
+import { auth, db, firebaseConfig, handleFirestoreError, OperationType, storage } from './firebase';
+import { checkStorageBucketAvailability, diagnoseFirebaseStorageError } from './storageUtils';
 import { cleanBatchUpdate, safeSetDoc, safeUpdateDoc } from './firestoreUtils';
 import { buildApiUrl, ensureBackendAvailable, parseApiJsonResponse } from './apiConfig';
 import type {
@@ -127,6 +128,14 @@ export async function uploadPrivateEvidenceFile(params: {
     allowVideo: params.allowVideo,
   });
 
+  const bucketHealth = await checkStorageBucketAvailability(firebaseConfig.storageBucket);
+  if (!bucketHealth.available && bucketHealth.statusCode === 404) {
+    throw new Error(
+      bucketHealth.reason ||
+        `Firebase Storage bucket "${firebaseConfig.storageBucket}" is not provisioned in Firebase Console.`
+    );
+  }
+
   const objectPath = `report-evidence/${user.uid}/${params.folderId}/${Date.now()}_${validated.safeFileName}`;
   const fileRef = storageRef(storage, objectPath);
 
@@ -142,14 +151,16 @@ export async function uploadPrivateEvidenceFile(params: {
         }
       },
       (err) => {
-        reject(new Error(`Storage upload failed: ${err.message}`));
+        reject(new Error(diagnoseFirebaseStorageError(err, firebaseConfig.storageBucket, bucketHealth)));
       },
       async () => {
         try {
           const downloadUrl = await getDownloadURL(task.snapshot.ref);
           resolve(downloadUrl);
         } catch (err) {
-          reject(err);
+          reject(
+            new Error(diagnoseFirebaseStorageError(err, firebaseConfig.storageBucket, bucketHealth))
+          );
         }
       }
     );
@@ -183,6 +194,14 @@ export async function uploadChatMediaFile(params: {
     allowVideo: true,
   });
 
+  const bucketHealth = await checkStorageBucketAvailability(firebaseConfig.storageBucket);
+  if (!bucketHealth.available && bucketHealth.statusCode === 404) {
+    throw new Error(
+      bucketHealth.reason ||
+        `Firebase Storage bucket "${firebaseConfig.storageBucket}" is not provisioned in Firebase Console.`
+    );
+  }
+
   const objectPath = `chat-media/${user.uid}/${params.messageId}/${Date.now()}_${validated.safeFileName}`;
   const fileRef = storageRef(storage, objectPath);
 
@@ -198,14 +217,16 @@ export async function uploadChatMediaFile(params: {
         }
       },
       (err) => {
-        reject(new Error(`Media upload failed: ${err.message}`));
+        reject(new Error(diagnoseFirebaseStorageError(err, firebaseConfig.storageBucket, bucketHealth)));
       },
       async () => {
         try {
           const downloadUrl = await getDownloadURL(task.snapshot.ref);
           resolve(downloadUrl);
         } catch (err) {
-          reject(err);
+          reject(
+            new Error(diagnoseFirebaseStorageError(err, firebaseConfig.storageBucket, bucketHealth))
+          );
         }
       }
     );

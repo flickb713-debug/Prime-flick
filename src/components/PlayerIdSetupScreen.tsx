@@ -5,7 +5,9 @@ import {
   Camera,
   CheckCircle2,
   Clock,
+  Flame,
   Heart,
+  Info,
   Loader2,
   LogOut,
   RotateCcw,
@@ -22,14 +24,49 @@ import { buildApiUrl, ensureBackendAvailable, parseApiJsonResponse } from '../li
 import { formatFirestoreErrorMessage } from '../lib/firestoreUtils';
 import { confirmExtractedPlayerProfile } from '../lib/guildService';
 import {
+  buildHorizontalBannerBoxAroundAvatar,
   cropBoxFromScreenshot,
   prepareScreenshotForAnalysis,
   type PreparedScreenshot,
 } from '../lib/imageCropUtils';
-import type { ProfileAnalysisResult } from '../types/guild';
+import type { ProfileAnalysisResult, ProfileBoundingBox } from '../types/guild';
 import { CrimsonParticlesCanvas } from './CrimsonParticlesCanvas';
 import { ManualAvatarCropModal } from './ManualAvatarCropModal';
 import { PrimeFlickEmblem } from './PrimeFlickLogo';
+
+function hasValidAvatarBoxCoords(box: ProfileBoundingBox | null | undefined): box is ProfileBoundingBox {
+  return Boolean(
+    box &&
+      Number.isFinite(box.x) &&
+      Number.isFinite(box.y) &&
+      Number.isFinite(box.width) &&
+      Number.isFinite(box.height) &&
+      box.x >= 0 &&
+      box.y >= 0 &&
+      box.width > 1 &&
+      box.height > 1 &&
+      box.x + box.width <= 100.5 &&
+      box.y + box.height <= 100.5
+  );
+}
+
+function resolveTotalGlory(analysis: ProfileAnalysisResult | null): number | null {
+  if (!analysis) return null;
+  if (typeof analysis.totalGlory === 'number' && Number.isFinite(analysis.totalGlory)) {
+    return Math.round(analysis.totalGlory);
+  }
+  const odGlory = analysis.otherDetails?.totalGlory;
+  if (typeof odGlory === 'number' && Number.isFinite(odGlory)) {
+    return Math.round(odGlory);
+  }
+  const extra = analysis.otherDetails?.extraInfo || '';
+  const match = extra.match(/Total Glory:\s*([\d,]+)/i);
+  if (match && match[1]) {
+    const parsed = Number(match[1].replace(/,/g, ''));
+    if (Number.isFinite(parsed)) return Math.round(parsed);
+  }
+  return null;
+}
 
 export function PlayerIdSetupScreen() {
   const {
@@ -54,6 +91,7 @@ export function PlayerIdSetupScreen() {
   const [saving, setSaving] = useState(false);
   const [cooldownSec, setCooldownSec] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [storageWarningMsg, setStorageWarningMsg] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [manualCropModalOpen, setManualCropModalOpen] = useState(false);
@@ -73,6 +111,7 @@ export function PlayerIdSetupScreen() {
     setCroppedAvatar(null);
     setCroppedBanner(null);
     setErrorMsg(null);
+    setStorageWarningMsg(null);
   };
 
   const handleClearScreenshot = () => {
@@ -229,7 +268,7 @@ export function PlayerIdSetupScreen() {
       analysis.isFreeFireProfile &&
       analysis.ign &&
       analysis.uid &&
-      analysis.avatarBox &&
+      hasValidAvatarBoxCoords(analysis.avatarBox) &&
       analysis.bannerBox &&
       croppedAvatar &&
       croppedBanner
@@ -239,15 +278,23 @@ export function PlayerIdSetupScreen() {
 
   const handleConfirmContinue = async () => {
     if (!canConfirm || !analysis || !preparedScreenshot || !croppedAvatar) return;
+    if (!hasValidAvatarBoxCoords(analysis.avatarBox)) {
+      setErrorMsg('Avatar coordinates were missing or invalid. Please adjust the avatar crop.');
+      return;
+    }
     setErrorMsg(null);
     setSaving(true);
     try {
-      await confirmExtractedPlayerProfile({
+      const saved = await confirmExtractedPlayerProfile({
         analysis,
         croppedAvatarDataUrl: croppedAvatar,
         croppedBannerDataUrl: croppedBanner,
         screenshotDataUrl: preparedScreenshot.dataUrl,
+        onboardingCompleted: true,
       });
+      if (saved.storageWarning) {
+        setStorageWarningMsg(saved.storageWarning);
+      }
       // Live Firestore subscription updates userProfile.freeFireProfile.onboardingCompleted -> enters PRIME FLICK dashboard
     } catch (err) {
       setErrorMsg(
@@ -259,6 +306,7 @@ export function PlayerIdSetupScreen() {
   };
 
   const other = analysis?.otherDetails;
+  const totalGlory = resolveTotalGlory(analysis);
   const otherSummaryParts = [
     other?.signature ? `Bio: "${other.signature}"` : null,
     other?.extraInfo || null,
@@ -455,31 +503,45 @@ export function PlayerIdSetupScreen() {
                 </div>
               </div>
 
-              {/* Analyze Profile CTA */}
+              {/* Analyze Profile CTA + Direct Manual Avatar Selection Fallback */}
               {!analysis && (
-                <button
-                  type="button"
-                  disabled={analyzing || saving || cooldownSec > 0}
-                  onClick={() => void handleAnalyzeProfile()}
-                  className="w-full min-h-[50px] px-6 py-3 rounded-2xl bg-[#DC143C] hover:bg-[#b91032] disabled:opacity-60 text-white font-bold text-sm tracking-wide uppercase inline-flex items-center justify-center gap-2 shadow-[0_10px_28px_rgba(220,20,60,0.3)] transition-colors cursor-pointer disabled:cursor-not-allowed"
-                >
-                  {analyzing ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>Analyzing Free Fire Profile...</span>
-                    </>
-                  ) : cooldownSec > 0 ? (
-                    <>
-                      <Clock className="w-4 h-4" />
-                      <span>Rate Limited · Retry in {cooldownSec}s</span>
-                    </>
-                  ) : (
-                    <>
-                      <Sparkles className="w-4 h-4" />
-                      <span>Analyze Profile</span>
-                    </>
+                <div className="space-y-2.5">
+                  <button
+                    type="button"
+                    disabled={analyzing || saving || cooldownSec > 0}
+                    onClick={() => void handleAnalyzeProfile()}
+                    className="w-full min-h-[50px] px-6 py-3 rounded-2xl bg-[#DC143C] hover:bg-[#b91032] disabled:opacity-60 text-white font-bold text-sm tracking-wide uppercase inline-flex items-center justify-center gap-2 shadow-[0_10px_28px_rgba(220,20,60,0.3)] transition-colors cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    {analyzing ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>Analyzing Free Fire Profile...</span>
+                      </>
+                    ) : cooldownSec > 0 ? (
+                      <>
+                        <Clock className="w-4 h-4" />
+                        <span>Rate Limited · Retry in {cooldownSec}s</span>
+                      </>
+                    ) : (
+                      <>
+                        <Sparkles className="w-4 h-4" />
+                        <span>Analyze Profile</span>
+                      </>
+                    )}
+                  </button>
+
+                  {errorMsg && (
+                    <button
+                      type="button"
+                      disabled={analyzing || saving}
+                      onClick={() => setManualCropModalOpen(true)}
+                      className="w-full min-h-[44px] px-4 rounded-2xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-xs font-bold uppercase tracking-wider text-white inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                    >
+                      <Camera className="w-4 h-4 text-[#DC143C]" />
+                      <span>Select Avatar Manually</span>
+                    </button>
                   )}
-                </button>
+                </div>
               )}
             </div>
           )}
@@ -542,24 +604,38 @@ export function PlayerIdSetupScreen() {
             screenshotDataUrl={preparedScreenshot?.dataUrl || ''}
             isOpen={manualCropModalOpen && Boolean(preparedScreenshot)}
             analysis={analysis}
+            deferCompletion={true}
             onClose={() => setManualCropModalOpen(false)}
             onCropConfirmed={async (croppedAvatarUrl, box, savedMeta) => {
               if (!preparedScreenshot) return;
-              setCroppedAvatar(croppedAvatarUrl);
-              if (!croppedBanner) {
-                const fallbackBanner = await cropBoxFromScreenshot(
+              const nextBannerBox = buildHorizontalBannerBoxAroundAvatar(
+                box,
+                preparedScreenshot.width,
+                preparedScreenshot.height,
+                analysis?.bannerBox
+              );
+              let nextBanner = croppedBanner;
+              if (!nextBanner) {
+                const croppedBan = await cropBoxFromScreenshot(
                   preparedScreenshot.dataUrl,
-                  analysis?.bannerBox || { x: 50, y: 10, width: 45, height: 15 },
+                  nextBannerBox,
                   { maxW: 900, maxH: 300, square: false, maxChars: 145000, minPx: 4 }
                 );
-                if (fallbackBanner) setCroppedBanner(fallbackBanner);
+                nextBanner = croppedBan || croppedAvatarUrl;
+              }
+              setCroppedAvatar(croppedAvatarUrl);
+              setCroppedBanner(nextBanner);
+              setErrorMsg(null);
+              if (savedMeta?.storageWarning) {
+                setStorageWarningMsg(savedMeta.storageWarning);
               }
               setAnalysis({
                 ign: savedMeta?.ign || analysis?.ign || null,
                 uid: savedMeta?.uid || analysis?.uid || null,
                 level: analysis?.level ?? null,
+                totalGlory: resolveTotalGlory(analysis),
                 avatarBox: box,
-                bannerBox: analysis?.bannerBox || { x: 50, y: 10, width: 45, height: 15 },
+                bannerBox: nextBannerBox,
                 otherDetails: analysis?.otherDetails ?? null,
                 isFreeFireProfile: true,
                 clarityReason: null,
@@ -575,6 +651,15 @@ export function PlayerIdSetupScreen() {
           {/* Step C: Confirmation Screen — PLAYER PROFILE ANALYSIS */}
           {extractionReady && analysis && croppedAvatar && croppedBanner && (
             <div className="space-y-4">
+              {storageWarningMsg && (
+                <div className="rounded-2xl bg-amber-500/10 border border-amber-500/35 p-3 text-[11px] text-amber-200 flex items-start gap-2">
+                  <Info className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                  <span className="leading-relaxed">
+                    Avatar saved in compact mode ({storageWarningMsg})
+                  </span>
+                </div>
+              )}
+
               <div className="rounded-2xl bg-[#09090B] border border-zinc-800 p-4 sm:p-5 space-y-4 shadow-xl">
                 <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-zinc-800">
                   <div className="inline-flex items-center gap-2 text-xs font-bold uppercase tracking-[0.14em] text-white">
@@ -597,9 +682,14 @@ export function PlayerIdSetupScreen() {
                         className="w-full h-full object-contain object-center"
                       />
                     </div>
-                    <span className="text-[10px] text-center text-zinc-400 leading-tight">
-                      Profile Avatar
-                    </span>
+                    <button
+                      type="button"
+                      disabled={saving || analyzing}
+                      onClick={() => setManualCropModalOpen(true)}
+                      className="text-[10px] font-semibold text-[#DC143C] hover:underline cursor-pointer disabled:opacity-50"
+                    >
+                      Adjust Avatar Manually
+                    </button>
                   </div>
 
                   <div className="space-y-2.5 text-xs">
@@ -614,7 +704,7 @@ export function PlayerIdSetupScreen() {
 
                     <div className="rounded-xl bg-[#141418] border border-zinc-800 px-3.5 py-2.5 flex items-center justify-between gap-2">
                       <span className="text-[11px] font-mono uppercase tracking-wider text-zinc-400">
-                        UID:
+                        Free Fire UID:
                       </span>
                       <span className="font-mono-tabular font-bold text-sm text-white truncate">
                         {analysis.uid || 'Not detected'}
@@ -623,10 +713,10 @@ export function PlayerIdSetupScreen() {
 
                     <div className="rounded-xl bg-[#141418] border border-zinc-800 px-3.5 py-2.5 flex items-center justify-between gap-2">
                       <span className="text-[11px] font-mono uppercase tracking-wider text-zinc-400">
-                        Level:
+                        Player Level:
                       </span>
                       <span className="font-mono-tabular font-bold text-sm text-white">
-                        {analysis.level !== null ? analysis.level : 'Not detected'}
+                        {analysis.level !== null ? `Lv.${analysis.level}` : 'Not detected'}
                       </span>
                     </div>
                   </div>
@@ -649,7 +739,19 @@ export function PlayerIdSetupScreen() {
 
                 <div className="space-y-3">
                   {/* Guild Metadata Row */}
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+                  <div className={`grid grid-cols-1 ${totalGlory !== null ? 'sm:grid-cols-4' : 'sm:grid-cols-3'} gap-2.5 text-xs`}>
+                    {totalGlory !== null && (
+                      <div className="rounded-xl bg-[#141418] border border-zinc-800 px-3.5 py-2.5">
+                        <div className="text-[10px] font-mono uppercase tracking-wider text-zinc-500 inline-flex items-center gap-1">
+                          <Flame className="w-3 h-3 text-amber-400" />
+                          <span>Total Glory</span>
+                        </div>
+                        <div className="mt-0.5 font-mono-tabular font-semibold text-white">
+                          {totalGlory.toLocaleString()}
+                        </div>
+                      </div>
+                    )}
+
                     <div className="rounded-xl bg-[#141418] border border-zinc-800 px-3.5 py-2.5">
                       <div className="text-[10px] font-mono uppercase tracking-wider text-zinc-500 inline-flex items-center gap-1">
                         <Heart className="w-3 h-3 text-[#DC143C]" />
@@ -735,7 +837,7 @@ export function PlayerIdSetupScreen() {
                     </>
                   ) : (
                     <>
-                      <span>CONTINUE</span>
+                      <span>Continue</span>
                       <ArrowRight className="w-4 h-4" />
                     </>
                   )}

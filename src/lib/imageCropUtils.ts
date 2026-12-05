@@ -10,6 +10,140 @@ export interface PreparedScreenshot {
   fileName: string;
 }
 
+export type CropResizeCorner = 'nw' | 'ne' | 'sw' | 'se';
+
+export interface SquareCropState {
+  x: number;
+  y: number;
+  size: number;
+}
+
+export interface SquareCropGeometry {
+  leftPct: number;
+  topPct: number;
+  widthPct: number;
+  heightPct: number;
+  sidePx: number;
+  imgW: number;
+  imgH: number;
+}
+
+function clampCropNum(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v));
+}
+
+export function computeSquareCropGeometry(
+  cropBox: SquareCropState,
+  imgW: number,
+  imgH: number
+): SquareCropGeometry {
+  const safeW = imgW > 0 ? imgW : 1280;
+  const safeH = imgH > 0 ? imgH : 720;
+  const minDim = Math.min(safeW, safeH);
+  const clampedSize = clampCropNum(cropBox.size, 4, 65);
+  const sidePx = Math.max(4, (clampedSize / 100) * minDim);
+  const widthPct = Math.min(100, (sidePx / safeW) * 100);
+  const heightPct = Math.min(100, (sidePx / safeH) * 100);
+  const leftPct = clampCropNum(cropBox.x, 0, Math.max(0, 100 - widthPct));
+  const topPct = clampCropNum(cropBox.y, 0, Math.max(0, 100 - heightPct));
+  return {
+    leftPct,
+    topPct,
+    widthPct,
+    heightPct,
+    sidePx,
+    imgW: safeW,
+    imgH: safeH,
+  };
+}
+
+export function resizeSquareCropFromCorner(params: {
+  boxStart: SquareCropState;
+  corner: CropResizeCorner;
+  dxPx: number;
+  dyPx: number;
+  targetRectW: number;
+  targetRectH: number;
+  imgW: number;
+  imgH: number;
+}): SquareCropState {
+  const { boxStart, corner, dxPx, dyPx, targetRectW, targetRectH, imgW, imgH } = params;
+  const safeRectW = Math.max(20, targetRectW);
+  const safeRectH = Math.max(20, targetRectH);
+  const startGeom = computeSquareCropGeometry(boxStart, imgW, imgH);
+  const minDim = Math.min(startGeom.imgW, startGeom.imgH);
+  const minRenderDim = Math.max(20, Math.min(safeRectW, safeRectH));
+
+  const signedDx = corner === 'ne' || corner === 'se' ? dxPx : -dxPx;
+  const signedDy = corner === 'sw' || corner === 'se' ? dyPx : -dyPx;
+  const deltaSizePct = ((signedDx + signedDy) / 2 / minRenderDim) * 100;
+  const nextSize = clampCropNum(boxStart.size + deltaSizePct, 5, 65);
+
+  const nextSidePx = (nextSize / 100) * minDim;
+  const nextW = Math.min(100, (nextSidePx / startGeom.imgW) * 100);
+  const nextH = Math.min(100, (nextSidePx / startGeom.imgH) * 100);
+
+  const rightEdge = startGeom.leftPct + startGeom.widthPct;
+  const bottomEdge = startGeom.topPct + startGeom.heightPct;
+
+  const rawX = corner === 'nw' || corner === 'sw' ? rightEdge - nextW : startGeom.leftPct;
+  const rawY = corner === 'nw' || corner === 'ne' ? bottomEdge - nextH : startGeom.topPct;
+
+  return {
+    x: Number(clampCropNum(rawX, 0, Math.max(0, 100 - nextW)).toFixed(2)),
+    y: Number(clampCropNum(rawY, 0, Math.max(0, 100 - nextH)).toFixed(2)),
+    size: Number(nextSize.toFixed(2)),
+  };
+}
+
+export function buildHorizontalBannerBoxAroundAvatar(
+  avatarBox: ProfileBoundingBox,
+  imgW: number,
+  imgH: number,
+  preferredBannerBox?: ProfileBoundingBox | null
+): ProfileBoundingBox {
+  const safeW = imgW > 0 ? imgW : 1280;
+  const safeH = imgH > 0 ? imgH : 720;
+
+  if (preferredBannerBox) {
+    const pxW = (preferredBannerBox.width / 100) * safeW;
+    const pxH = (preferredBannerBox.height / 100) * safeH;
+    const areaRatio = (preferredBannerBox.width * preferredBannerBox.height) / 10000;
+    if (
+      pxW >= 40 &&
+      pxH >= 14 &&
+      pxW >= pxH * 1.15 &&
+      areaRatio <= 0.45 &&
+      preferredBannerBox.width >= 10 &&
+      preferredBannerBox.height <= 48
+    ) {
+      return preferredBannerBox;
+    }
+  }
+
+  const avPxX = (avatarBox.x / 100) * safeW;
+  const avPxY = (avatarBox.y / 100) * safeH;
+  const avPxW = Math.max(12, (avatarBox.width / 100) * safeW);
+  const avPxH = Math.max(12, (avatarBox.height / 100) * safeH);
+
+  const banPxY = Math.max(0, Math.round(avPxY - avPxH * 0.08));
+  const banPxH = Math.max(24, Math.min(safeH - banPxY, Math.round(avPxH * 1.24)));
+  const minBanW = Math.max(Math.round(banPxH * 2.15), Math.round(avPxW * 2.6));
+  const maxBanW = Math.min(safeW * 0.62, Math.max(minBanW, avPxW * 4.2));
+  const banPxX = Math.max(
+    0,
+    Math.min(safeW - minBanW, Math.round(avPxX - avPxW * 0.1))
+  );
+  const finalBanW = Math.max(40, Math.min(safeW - banPxX, Math.round(maxBanW)));
+
+  return {
+    x: Number(((banPxX / safeW) * 100).toFixed(2)),
+    y: Number(((banPxY / safeH) * 100).toFixed(2)),
+    width: Number(Math.min(100 - (banPxX / safeW) * 100, (finalBanW / safeW) * 100).toFixed(2)),
+    height: Number(Math.min(100 - (banPxY / safeH) * 100, (banPxH / safeH) * 100).toFixed(2)),
+  };
+}
+
 export function loadHtmlImage(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
@@ -187,7 +321,7 @@ export async function cropBoxFromScreenshot(
     }
 
     // Horizontal profile banner guard: must be wide landscape strip, never a square or full screen
-    if (areaRatio > 0.38 || box.width < 15 || box.height > 42 || pxAspect < 1.25) {
+    if (areaRatio > 0.45 || box.width < 10 || box.height > 48 || pxAspect < 1.15) {
       return null;
     }
     const maxBannerW =

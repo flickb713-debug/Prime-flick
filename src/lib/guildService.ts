@@ -45,6 +45,10 @@ import {
   parseApiJsonResponse,
 } from './apiConfig';
 import { BUILT_IN_ROLE_DEFAULTS, EMPTY_PERMISSIONS } from './rbac';
+import {
+  checkStorageBucketAvailability,
+  diagnoseFirebaseStorageError,
+} from './storageUtils';
 import type {
   ActivityLogEntry,
   ApplicationHistoryEntry,
@@ -797,38 +801,70 @@ export async function logStaffActivity(
 
 export const logOwnerActivity = logStaffActivity;
 
-// --- Firebase Storage Upload Helper (Strict or Graceful Fallback Mode) ---
+// --- Firebase Storage Upload Helper (Detailed Diagnostics + Safe Firestore Compact Fallback) ---
 
-export async function uploadImageAsset(
+export interface UploadImageAssetOutcome {
+  url: string | null;
+  storageSynced: boolean;
+  storageWarning: string | null;
+}
+
+const MAX_COMPACT_FIRESTORE_IMAGE_CHARS = 245000;
+
+export async function uploadImageAssetDetailed(
   dataUrl: string,
   folder: 'avatars' | 'site-assets' | 'verification-screenshots' | 'banners',
   fileKey: string,
   options?: { requireStorage?: boolean; timeoutMs?: number }
-): Promise<string | null> {
+): Promise<UploadImageAssetOutcome> {
   const user = auth.currentUser;
   const safeFallback = sanitizeSafeUrl(dataUrl);
   const requireStorage = Boolean(options?.requireStorage);
   const timeoutMs = options?.timeoutMs ?? 12000;
+  const bucketName = firebaseConfig.storageBucket;
 
   // Already a permanent remote HTTPS URL — no re-upload required
   if (safeFallback && safeFallback.startsWith('https://')) {
-    return safeFallback;
+    return { url: safeFallback, storageSynced: true, storageWarning: null };
   }
+
+  const returnCompactFallbackOrThrow = (reason: string): UploadImageAssetOutcome => {
+    if (
+      !requireStorage &&
+      safeFallback &&
+      safeFallback.startsWith('data:image/') &&
+      safeFallback.length <= MAX_COMPACT_FIRESTORE_IMAGE_CHARS
+    ) {
+      return {
+        url: safeFallback,
+        storageSynced: false,
+        storageWarning: reason,
+      };
+    }
+    throw new Error(reason);
+  };
 
   if (!user) {
-    if (requireStorage) {
-      throw new Error('Verified Google Sign-In is required to upload images to Firebase Storage.');
-    }
-    return safeFallback;
+    return returnCompactFallbackOrThrow(
+      'Verified Google Sign-In is required to upload images to Firebase Storage.'
+    );
   }
   if (!storage) {
-    if (requireStorage) {
-      throw new Error('Firebase Storage is not initialized in this browser.');
-    }
-    return safeFallback;
+    return returnCompactFallbackOrThrow(
+      'Firebase Storage is not initialized in this browser session.'
+    );
   }
 
+  let bucketHealth: Awaited<ReturnType<typeof checkStorageBucketAvailability>> | null = null;
   try {
+    bucketHealth = await checkStorageBucketAvailability(bucketName);
+    if (!bucketHealth.available && bucketHealth.statusCode === 404) {
+      return returnCompactFallbackOrThrow(
+        bucketHealth.reason ||
+          `Firebase Storage bucket "${bucketName}" is not provisioned in Firebase Console.`
+      );
+    }
+
     const cleanName = fileKey.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
     const isPng = dataUrl.startsWith('data:image/png;');
     const isWebp = dataUrl.startsWith('data:image/webp;');
@@ -842,21 +878,27 @@ export async function uploadImageAsset(
         return await getDownloadURL(ref);
       })(),
       timeoutMs,
-      `Firebase Storage upload timed out after ${Math.round(timeoutMs / 1000)}s. Please check your connection and try again.`
+      `Firebase Storage upload timed out after ${Math.round(timeoutMs / 1000)}s on bucket "${bucketName}".`
     );
     const safeRemoteUrl = sanitizeSafeUrl(url);
     if (!safeRemoteUrl || !safeRemoteUrl.startsWith('https://')) {
       throw new Error('Firebase Storage returned an invalid download URL.');
     }
-    return safeRemoteUrl;
+    return { url: safeRemoteUrl, storageSynced: true, storageWarning: null };
   } catch (err) {
-    if (requireStorage) {
-      throw err instanceof Error
-        ? err
-        : new Error('Firebase Storage upload failed. Please check permissions and retry.');
-    }
-    return safeFallback;
+    const diagnosed = diagnoseFirebaseStorageError(err, bucketName, bucketHealth);
+    return returnCompactFallbackOrThrow(diagnosed);
   }
+}
+
+export async function uploadImageAsset(
+  dataUrl: string,
+  folder: 'avatars' | 'site-assets' | 'verification-screenshots' | 'banners',
+  fileKey: string,
+  options?: { requireStorage?: boolean; timeoutMs?: number }
+): Promise<string | null> {
+  const outcome = await uploadImageAssetDetailed(dataUrl, folder, fileKey, options);
+  return outcome.url;
 }
 
 // --- Player Verification Request (Firebase Storage + Firestore Pending Queue) ---
@@ -994,11 +1036,22 @@ export async function confirmExtractedPlayerProfile(params: {
   screenshotDataUrl: string | null;
   avatarCropMeta?: AvatarCropMeta | null;
   requireStorageAvatar?: boolean;
-}): Promise<{ uid: string; ign: string; queued: boolean; avatarUrl: string; bannerUrl: string }> {
+  onboardingCompleted?: boolean;
+}): Promise<{
+  uid: string;
+  ign: string;
+  queued: boolean;
+  avatarUrl: string;
+  bannerUrl: string;
+  storageSynced: boolean;
+  storageWarning: string | null;
+}> {
   const user = auth.currentUser;
   if (!user || !user.emailVerified) {
     throw new Error('Verified Google Sign-In is required to save your Free Fire profile.');
   }
+
+  const shouldCompleteOnboarding = params.onboardingCompleted !== false;
 
   const executeConfirmation = async (): Promise<{
     uid: string;
@@ -1006,6 +1059,8 @@ export async function confirmExtractedPlayerProfile(params: {
     queued: boolean;
     avatarUrl: string;
     bannerUrl: string;
+    storageSynced: boolean;
+    storageWarning: string | null;
   }> => {
     const {
       analysis,
@@ -1023,20 +1078,34 @@ export async function confirmExtractedPlayerProfile(params: {
     }
 
     const validAvatarDataUrl = sanitizeSafeUrl(croppedAvatarDataUrl);
-    if (!analysis.avatarBox || !validAvatarDataUrl) {
+    const rawBox = analysis.avatarBox;
+    const hasValidBoxCoords = Boolean(
+      rawBox &&
+        Number.isFinite(rawBox.x) &&
+        Number.isFinite(rawBox.y) &&
+        Number.isFinite(rawBox.width) &&
+        Number.isFinite(rawBox.height) &&
+        rawBox.x >= 0 &&
+        rawBox.y >= 0 &&
+        rawBox.width > 1 &&
+        rawBox.height > 1 &&
+        rawBox.x + rawBox.width <= 100.5 &&
+        rawBox.y + rawBox.height <= 100.5
+    );
+    if (!hasValidBoxCoords || !rawBox || !validAvatarDataUrl) {
       throw new Error(
-        'Could not generate the cropped avatar image. Please adjust the crop box and try again.'
+        'Avatar coordinates or cropped image were missing or invalid. Please adjust the square crop selection and try again.'
       );
     }
 
     const validBannerDataUrl = sanitizeSafeUrl(croppedBannerDataUrl) || validAvatarDataUrl;
     const cleanCropMeta: AvatarCropMeta = mapAvatarCropMeta(
-      params.avatarCropMeta || analysis.avatarCropMeta || analysis.avatarBox
+      params.avatarCropMeta || analysis.avatarCropMeta || rawBox
     ) || {
-      x: Number(analysis.avatarBox.x.toFixed(2)),
-      y: Number(analysis.avatarBox.y.toFixed(2)),
-      width: Number(analysis.avatarBox.width.toFixed(2)),
-      height: Number(analysis.avatarBox.height.toFixed(2)),
+      x: Number(rawBox.x.toFixed(2)),
+      y: Number(rawBox.y.toFixed(2)),
+      width: Number(rawBox.width.toFixed(2)),
+      height: Number(rawBox.height.toFixed(2)),
     };
 
     const token = await user.getIdToken();
@@ -1079,54 +1148,74 @@ export async function confirmExtractedPlayerProfile(params: {
         ? Math.round(analysis.level)
         : null;
 
-    const [storedAvatarUrl, storedBannerUrl, storedScreenshotUrl] = await Promise.all([
-      uploadImageAsset(validAvatarDataUrl, 'avatars', cleanUid, {
+    const [avatarUpload, bannerUpload, screenshotUpload] = await Promise.all([
+      uploadImageAssetDetailed(validAvatarDataUrl, 'avatars', cleanUid, {
         requireStorage: Boolean(requireStorageAvatar),
-        timeoutMs: 15000,
-      }),
-      uploadImageAsset(validBannerDataUrl, 'banners', cleanUid, {
-        requireStorage: false,
         timeoutMs: 12000,
       }),
+      uploadImageAssetDetailed(validBannerDataUrl, 'banners', cleanUid, {
+        requireStorage: false,
+        timeoutMs: 10000,
+      }),
       screenshotDataUrl
-        ? uploadImageAsset(screenshotDataUrl, 'verification-screenshots', cleanUid, {
+        ? uploadImageAssetDetailed(screenshotDataUrl, 'verification-screenshots', cleanUid, {
             requireStorage: false,
-            timeoutMs: 12000,
+            timeoutMs: 10000,
           })
-        : Promise.resolve(null),
+        : Promise.resolve({ url: null, storageSynced: false, storageWarning: null }),
     ]);
+
+    const storedAvatarUrl = avatarUpload.url;
+    const storedBannerUrl = bannerUpload.url;
+    const storedScreenshotUrl = screenshotUpload.url;
 
     if (!storedAvatarUrl || !storedBannerUrl) {
       throw new Error(
-        'Failed to store the extracted Free Fire avatar and banner images in Firebase.'
+        avatarUpload.storageWarning ||
+          bannerUpload.storageWarning ||
+          'Failed to store the extracted Free Fire avatar and banner images in Firebase.'
       );
     }
 
     const rawOther = analysis.otherDetails;
+    const resolvedTotalGlory =
+      typeof analysis.totalGlory === 'number' && Number.isFinite(analysis.totalGlory) && analysis.totalGlory >= 0
+        ? Math.round(analysis.totalGlory)
+        : typeof rawOther?.totalGlory === 'number' &&
+            Number.isFinite(rawOther.totalGlory) &&
+            rawOther.totalGlory >= 0
+          ? Math.round(rawOther.totalGlory)
+          : null;
+
     let cleanOtherDetails: FreeFireProfileOtherDetails | null = null;
-    if (rawOther) {
+    if (rawOther || resolvedTotalGlory !== null) {
       const guildName =
-        typeof rawOther.guildName === 'string' && rawOther.guildName.trim()
+        typeof rawOther?.guildName === 'string' && rawOther.guildName.trim()
           ? rawOther.guildName.trim().slice(0, 64)
           : null;
       const likes =
-        typeof rawOther.likes === 'number' && Number.isFinite(rawOther.likes) && rawOther.likes >= 0
+        typeof rawOther?.likes === 'number' && Number.isFinite(rawOther.likes) && rawOther.likes >= 0
           ? Math.round(rawOther.likes)
           : null;
       const rank =
-        typeof rawOther.rank === 'string' && rawOther.rank.trim()
+        typeof rawOther?.rank === 'string' && rawOther.rank.trim()
           ? rawOther.rank.trim().slice(0, 64)
           : null;
       const signature =
-        typeof rawOther.signature === 'string' && rawOther.signature.trim()
+        typeof rawOther?.signature === 'string' && rawOther.signature.trim()
           ? rawOther.signature.trim().slice(0, 160)
           : null;
-      const extraInfo =
-        typeof rawOther.extraInfo === 'string' && rawOther.extraInfo.trim()
+      let extraInfo =
+        typeof rawOther?.extraInfo === 'string' && rawOther.extraInfo.trim()
           ? rawOther.extraInfo.trim().slice(0, 180)
           : null;
+      if (resolvedTotalGlory !== null && (!extraInfo || !/glory/i.test(extraInfo))) {
+        const gloryTag = `Total Glory: ${resolvedTotalGlory.toLocaleString()}`;
+        extraInfo = extraInfo ? `${gloryTag} · ${extraInfo}`.slice(0, 180) : gloryTag;
+      }
 
       if (guildName || likes !== null || rank || signature || extraInfo) {
+        // Keep exact keys whitelisted by deployed firestore.rules
         cleanOtherDetails = { guildName, likes, rank, signature, extraInfo };
       }
     }
@@ -1158,7 +1247,7 @@ export async function confirmExtractedPlayerProfile(params: {
         screenshotUrl: storedScreenshotUrl ?? existingFf?.screenshotUrl ?? null,
         otherDetails: cleanOtherDetails,
         verificationStatus: nextVerificationStatus,
-        onboardingCompleted: true,
+        onboardingCompleted: shouldCompleteOnboarding || Boolean(existingFf?.onboardingCompleted),
         modelUsed: analysis.modelUsed ? analysis.modelUsed.slice(0, 128) : 'manual-crop',
         extractedAt: getPakistanTimeString().slice(0, 64),
       };
@@ -1193,88 +1282,90 @@ export async function confirmExtractedPlayerProfile(params: {
       handleFirestoreError(error, OperationType.WRITE, userPath);
     }
 
-    // Also queue a Pending Verification review item (or update active request avatar/meta) if applicable
+    // Queue Pending Verification review item when confirming onboarding (not during pre-Continue draft save)
     let queued = false;
-    try {
-      const [existingByUid, existingByAccount, myRequestsSnap] = await Promise.all([
-        getDoc(doc(db, 'guild_members', cleanUid)),
-        getDocs(query(collection(db, 'guild_members'), where('userUid', '==', user.uid), limit(1))),
-        getDocs(query(collection(db, 'guild_member_requests'), where('userUid', '==', user.uid), limit(15))),
-      ]);
+    if (shouldCompleteOnboarding) {
+      try {
+        const [existingByUid, existingByAccount, myRequestsSnap] = await Promise.all([
+          getDoc(doc(db, 'guild_members', cleanUid)),
+          getDocs(query(collection(db, 'guild_members'), where('userUid', '==', user.uid), limit(1))),
+          getDocs(query(collection(db, 'guild_member_requests'), where('userUid', '==', user.uid), limit(15))),
+        ]);
 
-      const alreadyMember = existingByUid.exists() || !existingByAccount.empty;
-      const activeReqDoc = myRequestsSnap.docs.find((d) => {
-        const st = normalizeApplicationStatus(d.data().status);
-        return st === 'pending' || st === 'under_review';
-      });
-
-      if (alreadyMember && ownerFlag) {
-        const memberId = existingByUid.exists() ? existingByUid.id : existingByAccount.docs[0].id;
-        await safeUpdateDoc(doc(db, 'guild_members', memberId), {
-          avatarUrl: storedAvatarUrl,
-          avatarCropMeta: cleanCropMeta,
-          bannerUrl: storedBannerUrl,
-          updatedAt: serverTimestamp(),
-          updatedByUid: user.uid,
+        const alreadyMember = existingByUid.exists() || !existingByAccount.empty;
+        const activeReqDoc = myRequestsSnap.docs.find((d) => {
+          const st = normalizeApplicationStatus(d.data().status);
+          return st === 'pending' || st === 'under_review';
         });
-      }
 
-      if (activeReqDoc) {
-        await safeUpdateDoc(doc(db, 'guild_member_requests', activeReqDoc.id), {
-          avatarUrl: storedAvatarUrl,
-          avatarCropMeta: cleanCropMeta,
-          bannerUrl: storedBannerUrl,
-          updatedAt: serverTimestamp(),
-          updatedByUid: user.uid,
-        });
-      } else if (!alreadyMember) {
-        const requestId = `req_${cleanUid}_${Date.now()}`;
-        const reason =
-          analysis.analysisProof === 'manual_override'
-            ? 'Submitted Free Fire profile with manual avatar crop (Pending independent UID verification).'
-            : 'Extracted from Free Fire profile screenshot via Groq Vision AI (Pending independent UID verification).';
-        const nowEntry: ApplicationHistoryEntry = {
-          status: 'pending',
-          action:
+        if (alreadyMember && ownerFlag) {
+          const memberId = existingByUid.exists() ? existingByUid.id : existingByAccount.docs[0].id;
+          await safeUpdateDoc(doc(db, 'guild_members', memberId), {
+            avatarUrl: storedAvatarUrl,
+            avatarCropMeta: cleanCropMeta,
+            bannerUrl: storedBannerUrl,
+            updatedAt: serverTimestamp(),
+            updatedByUid: user.uid,
+          });
+        }
+
+        if (activeReqDoc) {
+          await safeUpdateDoc(doc(db, 'guild_member_requests', activeReqDoc.id), {
+            avatarUrl: storedAvatarUrl,
+            avatarCropMeta: cleanCropMeta,
+            bannerUrl: storedBannerUrl,
+            updatedAt: serverTimestamp(),
+            updatedByUid: user.uid,
+          });
+        } else if (!alreadyMember) {
+          const requestId = `req_${cleanUid}_${Date.now()}`;
+          const reason =
             analysis.analysisProof === 'manual_override'
-              ? 'Submitted Manual Avatar Crop Profile'
-              : 'Submitted AI Screenshot Profile',
-          actorEmail: user.email || 'member@primeflick.local',
-          actorUid: user.uid,
-          at: getPakistanTimeString(),
-          note: `IGN: ${cleanIgn} · UID: ${cleanUid}${cleanLevel !== null ? ` · Lvl ${cleanLevel}` : ''}`,
-        };
+              ? 'Submitted Free Fire profile with manual avatar crop (Pending independent UID verification).'
+              : 'Extracted from Free Fire profile screenshot via Groq Vision AI (Pending independent UID verification).';
+          const nowEntry: ApplicationHistoryEntry = {
+            status: 'pending',
+            action:
+              analysis.analysisProof === 'manual_override'
+                ? 'Submitted Manual Avatar Crop Profile'
+                : 'Submitted AI Screenshot Profile',
+            actorEmail: user.email || 'member@primeflick.local',
+            actorUid: user.uid,
+            at: getPakistanTimeString(),
+            note: `IGN: ${cleanIgn} · UID: ${cleanUid}${cleanLevel !== null ? ` · Lvl ${cleanLevel}` : ''}`,
+          };
 
-        await safeSetDoc(doc(db, 'guild_member_requests', requestId), {
-          id: requestId,
-          userUid: user.uid,
-          userEmail: user.email || null,
-          uid: cleanUid,
-          ign: cleanIgn,
-          level: cleanLevel,
-          totalGlory: 0,
-          avatarUrl: storedAvatarUrl,
-          avatarCropMeta: cleanCropMeta,
-          bannerUrl: storedBannerUrl,
-          screenshotUrl: storedScreenshotUrl,
-          verificationMethod: 'ai_screenshot',
-          reason,
-          notes: null,
-          targetRole: 'Member',
-          status: 'pending',
-          seen: false,
-          history: [nowEntry],
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-          updatedByUid: user.uid,
-        });
-        queued = true;
+          await safeSetDoc(doc(db, 'guild_member_requests', requestId), {
+            id: requestId,
+            userUid: user.uid,
+            userEmail: user.email || null,
+            uid: cleanUid,
+            ign: cleanIgn,
+            level: cleanLevel,
+            totalGlory: 0,
+            avatarUrl: storedAvatarUrl,
+            avatarCropMeta: cleanCropMeta,
+            bannerUrl: storedBannerUrl,
+            screenshotUrl: storedScreenshotUrl,
+            verificationMethod: 'ai_screenshot',
+            reason,
+            notes: null,
+            targetRole: 'Member',
+            status: 'pending',
+            seen: false,
+            history: [nowEntry],
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+            updatedByUid: user.uid,
+          });
+          queued = true;
+        }
+      } catch (queueErr) {
+        console.warn(
+          'Verification review queue notice:',
+          queueErr instanceof Error ? queueErr.message : queueErr
+        );
       }
-    } catch (queueErr) {
-      console.warn(
-        'Verification review queue notice:',
-        queueErr instanceof Error ? queueErr.message : queueErr
-      );
     }
 
     return {
@@ -1283,13 +1374,15 @@ export async function confirmExtractedPlayerProfile(params: {
       queued,
       avatarUrl: storedAvatarUrl,
       bannerUrl: storedBannerUrl,
+      storageSynced: avatarUpload.storageSynced,
+      storageWarning: avatarUpload.storageWarning || bannerUpload.storageWarning || null,
     };
   };
 
   return await withTimeout(
     executeConfirmation(),
     25000,
-    'Saving profile timed out while waiting on Firebase Storage/Firestore. Please check your connection and try again.'
+    'Saving profile timed out while waiting on Firebase. Please check your connection and try again.'
   );
 }
 
@@ -2947,26 +3040,38 @@ export async function runDashboardHealthChecksOwner(): Promise<HealthProbeItem[]
 
   // 4. Firebase Storage Status
   if (user) {
+    let bucketHealth: Awaited<ReturnType<typeof checkStorageBucketAvailability>> | null = null;
     try {
-      const probeRef = storageRef(storage, `avatars/${user.uid}/health_probe.txt`);
-      await withTimeout(
-        uploadString(probeRef, `ok:${Date.now()}`, 'raw'),
-        3000,
-        'Storage bucket unreachable or CORS/rules blocked within 3s'
-      );
-      results.push({
-        id: 'firebase_storage',
-        label: 'Firebase Storage Status',
-        status: 'healthy',
-        detail: `Bucket ${firebaseConfig.storageBucket} upload verified`,
-        checkedAt,
-      });
+      bucketHealth = await checkStorageBucketAvailability(firebaseConfig.storageBucket, true);
+      if (!bucketHealth.available && bucketHealth.statusCode === 404) {
+        results.push({
+          id: 'firebase_storage',
+          label: 'Firebase Storage Status',
+          status: 'warning',
+          detail: `${bucketHealth.reason} (Compact inline Firestore image storage active)`,
+          checkedAt,
+        });
+      } else {
+        const probeRef = storageRef(storage, `avatars/${user.uid}/health_probe.txt`);
+        await withTimeout(
+          uploadString(probeRef, `ok:${Date.now()}`, 'raw'),
+          3000,
+          'Storage bucket unreachable or CORS/rules blocked within 3s'
+        );
+        results.push({
+          id: 'firebase_storage',
+          label: 'Firebase Storage Status',
+          status: 'healthy',
+          detail: `Bucket ${firebaseConfig.storageBucket} upload verified`,
+          checkedAt,
+        });
+      }
     } catch (err) {
       results.push({
         id: 'firebase_storage',
         label: 'Firebase Storage Status',
         status: 'warning',
-        detail: `${err instanceof Error ? err.message : 'Storage unavailable'} (Compressed inline avatar fallback active)`,
+        detail: `${diagnoseFirebaseStorageError(err, firebaseConfig.storageBucket, bucketHealth)} (Compact inline Firestore image storage active)`,
         checkedAt,
       });
     }

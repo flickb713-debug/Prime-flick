@@ -1,0 +1,75 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    function isVerifiedUser() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isValidMediaContentType() {
+      return request.resource != null
+        && request.resource.contentType is string
+        && (
+          request.resource.contentType.matches('image/(png|jpeg|jpg|webp|gif)')
+          || request.resource.contentType.matches('video/(mp4|webm|quicktime)')
+        );
+    }
+
+    function isValidImageContentType() {
+      return request.resource != null
+        && request.resource.contentType is string
+        && request.resource.contentType.matches('image/(png|jpeg|jpg|webp)');
+    }
+
+    match /avatars/{userUid}/{fileName} {
+      allow read: if true;
+      allow write: if isVerifiedUser()
+        && request.auth.uid == userUid
+        && isValidImageContentType()
+        && request.resource.size <= 5 * 1024 * 1024;
+    }
+
+    match /banners/{userUid}/{fileName} {
+      allow read: if true;
+      allow write: if isVerifiedUser()
+        && request.auth.uid == userUid
+        && isValidImageContentType()
+        && request.resource.size <= 5 * 1024 * 1024;
+    }
+
+    match /verification-screenshots/{userUid}/{fileName} {
+      allow read: if isVerifiedUser();
+      allow write: if isVerifiedUser()
+        && request.auth.uid == userUid
+        && isValidImageContentType()
+        && request.resource.size <= 8 * 1024 * 1024;
+    }
+
+    match /site-assets/{userUid}/{fileName} {
+      allow read: if true;
+      allow write: if isVerifiedUser()
+        && request.auth.uid == userUid
+        && isValidImageContentType()
+        && request.resource.size <= 8 * 1024 * 1024;
+    }
+
+    match /report-evidence/{userUid}/{folderId}/{fileName} {
+      allow read: if isVerifiedUser();
+      allow write: if isVerifiedUser()
+        && request.auth.uid == userUid
+        && isValidMediaContentType()
+        && request.resource.size <= 25 * 1024 * 1024;
+    }
+
+    match /chat-media/{userUid}/{messageId}/{fileName} {
+      allow read: if isVerifiedUser();
+      allow write: if isVerifiedUser()
+        && request.auth.uid == userUid
+        && isValidMediaContentType()
+        && request.resource.size <= 25 * 1024 * 1024;
+    }
+  }
+}

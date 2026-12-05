@@ -6,6 +6,7 @@ import {
   ArrowRight,
   ArrowUp,
   Check,
+  Info,
   Loader2,
   Minus,
   Move,
@@ -18,26 +19,68 @@ import {
 } from 'lucide-react';
 import { confirmExtractedPlayerProfile } from '../lib/guildService';
 import { formatFirestoreErrorMessage } from '../lib/firestoreUtils';
-import { cropBoxFromScreenshot } from '../lib/imageCropUtils';
+import {
+  buildHorizontalBannerBoxAroundAvatar,
+  computeSquareCropGeometry,
+  cropBoxFromScreenshot,
+  resizeSquareCropFromCorner,
+  type CropResizeCorner,
+  type SquareCropState,
+} from '../lib/imageCropUtils';
 import type { ProfileAnalysisResult, ProfileBoundingBox } from '../types/guild';
+
+export interface ManualCropSavedMeta {
+  uid: string;
+  ign: string;
+  avatarUrl: string;
+  bannerUrl: string;
+  storageSynced: boolean;
+  storageWarning: string | null;
+}
 
 interface ManualAvatarCropModalProps {
   screenshotDataUrl: string;
   isOpen: boolean;
   onClose: () => void;
   analysis?: ProfileAnalysisResult | null;
+  /** When true, saves draft profile & returns user to the Profile Analysis screen with Continue button */
+  deferCompletion?: boolean;
   onCropConfirmed?: (
     croppedDataUrl: string,
     box: ProfileBoundingBox,
-    savedMeta?: { uid: string; ign: string; avatarUrl: string; bannerUrl: string }
+    savedMeta?: ManualCropSavedMeta
   ) => void;
   onSaveSuccess?: (savedAvatarUrl: string) => void;
 }
 
-const DEFAULT_CROP_BOX = { x: 58, y: 12, size: 18 };
+const DEFAULT_CROP_BOX: SquareCropState = { x: 58, y: 12, size: 16 };
 
 function clampNum(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
+}
+
+function hasCanvasVisibleDetail(canvas: HTMLCanvasElement): boolean {
+  try {
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return true;
+    const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    if (!data || data.length < 16) return false;
+    let sum = 0;
+    let sumSq = 0;
+    let count = 0;
+    for (let i = 0; i < data.length; i += 16) {
+      const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+      sum += lum;
+      sumSq += lum * lum;
+      count += 1;
+    }
+    if (count === 0) return false;
+    const mean = sum / count;
+    const stdev = Math.sqrt(Math.max(0, sumSq / count - mean * mean));
+    return stdev >= 4.2;
+  } catch {
+    return true;
+  }
 }
 
 export function ManualAvatarCropModal({
@@ -45,6 +88,7 @@ export function ManualAvatarCropModal({
   isOpen,
   onClose,
   analysis,
+  deferCompletion = false,
   onCropConfirmed,
   onSaveSuccess,
 }: ManualAvatarCropModalProps) {
@@ -55,45 +99,55 @@ export function ManualAvatarCropModal({
   const [naturalSize, setNaturalSize] = useState<{ w: number; h: number } | null>(null);
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
-  const [cropBox, setCropBox] = useState<{ x: number; y: number; size: number }>(DEFAULT_CROP_BOX);
+  const [cropBox, setCropBox] = useState<SquareCropState>(DEFAULT_CROP_BOX);
 
   const [ignInput, setIgnInput] = useState('');
   const [uidInput, setUidInput] = useState('');
 
   const [interactionMode, setInteractionMode] = useState<'none' | 'drag_box' | 'resize' | 'pan'>('none');
+  const [resizeCorner, setResizeCorner] = useState<CropResizeCorner>('se');
   const [dragStart, setDragStart] = useState({ x: 0, y: 0 });
-  const [boxStart, setBoxStart] = useState(DEFAULT_CROP_BOX);
+  const [boxStart, setBoxStart] = useState<SquareCropState>(DEFAULT_CROP_BOX);
   const [panStart, setPanStart] = useState({ x: 0, y: 0 });
 
   const [previewReady, setPreviewReady] = useState(false);
+  const [previewHasDetail, setPreviewHasDetail] = useState(true);
   const [processing, setProcessing] = useState(false);
   const [successMsg, setSuccessMsg] = useState(false);
+  const [storageNote, setStorageNote] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const pinchDistRef = useRef<number | null>(null);
   const pinchZoomRef = useRef<number>(1);
 
-  // Convert cropBox { x, y, size (% of shorter image side) } into visual & crop percentage geometry
-  // Ensuring (widthPct / 100) * imgW === (heightPct / 100) * imgH -> TRUE 1:1 visual square on screen!
   const squareGeometry = useMemo(() => {
-    const w = naturalSize?.w || 1280;
-    const h = naturalSize?.h || 720;
-    const minDim = Math.min(w, h);
-    const sidePx = Math.max(4, (cropBox.size / 100) * minDim);
-    const widthPct = Math.min(100, (sidePx / w) * 100);
-    const heightPct = Math.min(100, (sidePx / h) * 100);
-    const leftPct = clampNum(cropBox.x, 0, Math.max(0, 100 - widthPct));
-    const topPct = clampNum(cropBox.y, 0, Math.max(0, 100 - heightPct));
-    return {
-      leftPct,
-      topPct,
-      widthPct,
-      heightPct,
-      sidePx,
-      imgW: w,
-      imgH: h,
-    };
+    return computeSquareCropGeometry(
+      cropBox,
+      naturalSize?.w || 1280,
+      naturalSize?.h || 720
+    );
   }, [cropBox, naturalSize]);
+
+  const applyInitialBoxForDims = (imgW: number, imgH: number) => {
+    const minDim = Math.min(imgW, imgH);
+    if (analysis?.avatarBox) {
+      const boxSidePx = Math.max(
+        (analysis.avatarBox.width / 100) * imgW,
+        (analysis.avatarBox.height / 100) * imgH
+      );
+      const exactSize = clampNum(Math.round((boxSidePx / minDim) * 100), 5, 65);
+      setCropBox({
+        x: clampNum(analysis.avatarBox.x, 0, 95),
+        y: clampNum(analysis.avatarBox.y, 0, 95),
+        size: exactSize,
+      });
+    } else if (imgH > imgW) {
+      // Dynamic default for portrait layout: upper-left avatar area inside top player card
+      setCropBox({ x: 8, y: 12, size: 18 });
+    } else {
+      setCropBox(DEFAULT_CROP_BOX);
+    }
+  };
 
   // Reset state cleanly whenever modal opens or screenshot changes
   useEffect(() => {
@@ -102,12 +156,14 @@ export function ManualAvatarCropModal({
     setPan({ x: 0, y: 0 });
     setProcessing(false);
     setSuccessMsg(false);
+    setStorageNote(null);
     setErrorMsg(null);
     setInteractionMode('none');
     setPreviewReady(false);
 
     const detectedIgn =
-      analysis?.ign && !['unable to detect', 'pending verification', 'player'].includes(analysis.ign.toLowerCase())
+      analysis?.ign &&
+      !['unable to detect', 'pending verification', 'player'].includes(analysis.ign.toLowerCase())
         ? analysis.ign.trim()
         : '';
     const detectedUid =
@@ -117,7 +173,13 @@ export function ManualAvatarCropModal({
     setIgnInput(detectedIgn);
     setUidInput(detectedUid);
 
-    if (analysis?.avatarBox) {
+    const el = imageRef.current;
+    if (el && el.complete && el.naturalWidth > 0 && el.naturalHeight > 0) {
+      const w = el.naturalWidth;
+      const h = el.naturalHeight;
+      setNaturalSize({ w, h });
+      applyInitialBoxForDims(w, h);
+    } else if (analysis?.avatarBox) {
       setCropBox({
         x: clampNum(analysis.avatarBox.x, 0, 92),
         y: clampNum(analysis.avatarBox.y, 0, 92),
@@ -128,22 +190,12 @@ export function ManualAvatarCropModal({
     }
   }, [isOpen, screenshotDataUrl, analysis]);
 
-  // Adjust initial size accurately once naturalSize loads if AI avatarBox was provided
   const handleImageLoad = (e: React.SyntheticEvent<HTMLImageElement>) => {
     const imgEl = e.currentTarget;
     const w = imgEl.naturalWidth || imgEl.width || 1280;
     const h = imgEl.naturalHeight || imgEl.height || 720;
     setNaturalSize({ w, h });
-    if (analysis?.avatarBox) {
-      const minDim = Math.min(w, h);
-      const boxSidePx = Math.min((analysis.avatarBox.width / 100) * w, (analysis.avatarBox.height / 100) * h);
-      const exactSize = clampNum(Math.round((boxSidePx / minDim) * 100), 5, 65);
-      setCropBox({
-        x: clampNum(analysis.avatarBox.x, 0, 95),
-        y: clampNum(analysis.avatarBox.y, 0, 95),
-        size: exactSize,
-      });
-    }
+    applyInitialBoxForDims(w, h);
   };
 
   // Synchronous 60fps 1:1 live canvas preview whenever crop box or image changes
@@ -166,14 +218,52 @@ export function ManualAvatarCropModal({
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(imgEl, sx, sy, side, side, 0, 0, canvas.width, canvas.height);
     setPreviewReady(true);
+    setPreviewHasDetail(hasCanvasVisibleDetail(canvas));
   }, [isOpen, screenshotDataUrl, naturalSize, squareGeometry]);
+
+  // Keyboard arrow support when modal is open and user isn't typing in IGN/UID fields
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      const step = zoom >= 2 ? 0.8 : 1.5;
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setCropBox((prev) => ({
+          ...prev,
+          y: clampNum(prev.y - step, 0, Math.max(0, 100 - squareGeometry.heightPct)),
+        }));
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setCropBox((prev) => ({
+          ...prev,
+          y: clampNum(prev.y + step, 0, Math.max(0, 100 - squareGeometry.heightPct)),
+        }));
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        setCropBox((prev) => ({
+          ...prev,
+          x: clampNum(prev.x - step, 0, Math.max(0, 100 - squareGeometry.widthPct)),
+        }));
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        setCropBox((prev) => ({
+          ...prev,
+          x: clampNum(prev.x + step, 0, Math.max(0, 100 - squareGeometry.widthPct)),
+        }));
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, zoom, squareGeometry.widthPct, squareGeometry.heightPct]);
 
   if (!isOpen) return null;
 
-  const getInitialBox = (): { x: number; y: number; size: number } => {
+  const getInitialBox = (): SquareCropState => {
     if (analysis?.avatarBox && naturalSize) {
       const minDim = Math.min(naturalSize.w, naturalSize.h);
-      const boxSidePx = Math.min(
+      const boxSidePx = Math.max(
         (analysis.avatarBox.width / 100) * naturalSize.w,
         (analysis.avatarBox.height / 100) * naturalSize.h
       );
@@ -182,6 +272,9 @@ export function ManualAvatarCropModal({
         y: clampNum(analysis.avatarBox.y, 0, 95),
         size: clampNum(Math.round((boxSidePx / minDim) * 100), 5, 65),
       };
+    }
+    if (naturalSize && naturalSize.h > naturalSize.w) {
+      return { x: 8, y: 12, size: 18 };
     }
     return DEFAULT_CROP_BOX;
   };
@@ -198,24 +291,30 @@ export function ManualAvatarCropModal({
   };
 
   const handleMoveUp = () => {
-    setCropBox((prev) => ({ ...prev, y: clampNum(prev.y - nudgeStepPct, 0, 100 - squareGeometry.heightPct) }));
+    setCropBox((prev) => ({
+      ...prev,
+      y: clampNum(prev.y - nudgeStepPct, 0, Math.max(0, 100 - squareGeometry.heightPct)),
+    }));
   };
 
   const handleMoveDown = () => {
     setCropBox((prev) => ({
       ...prev,
-      y: clampNum(prev.y + nudgeStepPct, 0, 100 - squareGeometry.heightPct),
+      y: clampNum(prev.y + nudgeStepPct, 0, Math.max(0, 100 - squareGeometry.heightPct)),
     }));
   };
 
   const handleMoveLeft = () => {
-    setCropBox((prev) => ({ ...prev, x: clampNum(prev.x - nudgeStepPct, 0, 100 - squareGeometry.widthPct) }));
+    setCropBox((prev) => ({
+      ...prev,
+      x: clampNum(prev.x - nudgeStepPct, 0, Math.max(0, 100 - squareGeometry.widthPct)),
+    }));
   };
 
   const handleMoveRight = () => {
     setCropBox((prev) => ({
       ...prev,
-      x: clampNum(prev.x + nudgeStepPct, 0, 100 - squareGeometry.widthPct),
+      x: clampNum(prev.x + nudgeStepPct, 0, Math.max(0, 100 - squareGeometry.widthPct)),
     }));
   };
 
@@ -273,7 +372,11 @@ export function ManualAvatarCropModal({
     pinchDistRef.current = null;
   };
 
-  const handlePointerDown = (mode: 'drag_box' | 'resize' | 'pan', e: React.PointerEvent) => {
+  const handlePointerDown = (
+    mode: 'drag_box' | 'resize' | 'pan',
+    e: React.PointerEvent,
+    corner: CropResizeCorner = 'se'
+  ) => {
     e.stopPropagation();
     e.preventDefault();
     try {
@@ -283,6 +386,9 @@ export function ManualAvatarCropModal({
     }
 
     setInteractionMode(mode);
+    if (mode === 'resize') {
+      setResizeCorner(corner);
+    }
     setDragStart({ x: e.clientX, y: e.clientY });
     setBoxStart({
       x: squareGeometry.leftPct,
@@ -298,7 +404,8 @@ export function ManualAvatarCropModal({
 
     const imgRect = imageRef.current?.getBoundingClientRect();
     const containerRect = containerRef.current.getBoundingClientRect();
-    const targetRect = imgRect && imgRect.width > 10 && imgRect.height > 10 ? imgRect : containerRect;
+    const targetRect =
+      imgRect && imgRect.width > 10 && imgRect.height > 10 ? imgRect : containerRect;
 
     const dxPx = e.clientX - dragStart.x;
     const dyPx = e.clientY - dragStart.y;
@@ -311,7 +418,6 @@ export function ManualAvatarCropModal({
         y: clampNum(panStart.y + dyPx, -maxPanY, maxPanY),
       });
     } else if (interactionMode === 'drag_box') {
-      // targetRect already reflects active scale(zoom), so dividing by targetRect gives exact % delta
       const dxPct = (dxPx / targetRect.width) * 100;
       const dyPct = (dyPx / targetRect.height) * 100;
 
@@ -324,21 +430,17 @@ export function ManualAvatarCropModal({
         y: newY,
       }));
     } else if (interactionMode === 'resize') {
-      const minRenderDim = Math.max(20, Math.min(targetRect.width, targetRect.height));
-      const deltaSizePct = ((dxPx + dyPx) / 2 / minRenderDim) * 100;
-      const newSize = clampNum(boxStart.size + deltaSizePct, 5, 65);
-
-      const w = naturalSize?.w || 1280;
-      const h = naturalSize?.h || 720;
-      const sidePx = (newSize / 100) * Math.min(w, h);
-      const nextW = Math.min(100, (sidePx / w) * 100);
-      const nextH = Math.min(100, (sidePx / h) * 100);
-
-      setCropBox({
-        x: clampNum(boxStart.x, 0, Math.max(0, 100 - nextW)),
-        y: clampNum(boxStart.y, 0, Math.max(0, 100 - nextH)),
-        size: newSize,
+      const nextBox = resizeSquareCropFromCorner({
+        boxStart,
+        corner: resizeCorner,
+        dxPx,
+        dyPx,
+        targetRectW: targetRect.width,
+        targetRectH: targetRect.height,
+        imgW: naturalSize?.w || 1280,
+        imgH: naturalSize?.h || 720,
       });
+      setCropBox(nextBox);
     }
   };
 
@@ -354,6 +456,7 @@ export function ManualAvatarCropModal({
   const handleConfirmAndSave = async () => {
     if (!screenshotDataUrl || processing || successMsg) return;
     setErrorMsg(null);
+    setStorageNote(null);
 
     const cleanIgn = ignInput.trim().slice(0, 64);
     const cleanUid = uidInput.replace(/\D/g, '').trim();
@@ -367,6 +470,24 @@ export function ManualAvatarCropModal({
       return;
     }
 
+    if (
+      !Number.isFinite(squareGeometry.leftPct) ||
+      !Number.isFinite(squareGeometry.topPct) ||
+      !Number.isFinite(squareGeometry.widthPct) ||
+      !Number.isFinite(squareGeometry.heightPct) ||
+      squareGeometry.sidePx < 8
+    ) {
+      setErrorMsg('Selected crop square is too small or invalid. Please resize around your avatar.');
+      return;
+    }
+
+    if (previewReady && !previewHasDetail) {
+      setErrorMsg(
+        'Selected crop region looks blank or uniform. Drag the red square over your actual Free Fire profile avatar icon.'
+      );
+      return;
+    }
+
     setProcessing(true);
     try {
       const exactBox: ProfileBoundingBox = {
@@ -376,13 +497,12 @@ export function ManualAvatarCropModal({
         height: Number(squareGeometry.heightPct.toFixed(2)),
       };
 
-      // Generate final 220x220 cropped PNG data URL with aspect ratio preserved
       let finalCropped: string | null = await cropBoxFromScreenshot(screenshotDataUrl, exactBox, {
         maxW: 220,
         maxH: 220,
         square: true,
         maxChars: 200000,
-        minPx: 4,
+        minPx: 6,
         format: 'png',
       });
 
@@ -394,12 +514,14 @@ export function ManualAvatarCropModal({
         throw new Error('Unable to generate avatar crop from selection. Please adjust the red square.');
       }
 
-      const bannerBoxCandidate: ProfileBoundingBox = analysis?.bannerBox || {
-        x: clampNum(exactBox.x - 1, 0, 55),
-        y: clampNum(exactBox.y - 1, 0, 82),
-        width: clampNum(Math.max(38, exactBox.width * 3), 20, 55),
-        height: clampNum(Math.max(12, exactBox.height * 1.25), 10, 26),
-      };
+      const imgW = naturalSize?.w || 1280;
+      const imgH = naturalSize?.h || 720;
+      const bannerBoxCandidate = buildHorizontalBannerBoxAroundAvatar(
+        exactBox,
+        imgW,
+        imgH,
+        analysis?.bannerBox
+      );
 
       const fallbackBanner = await cropBoxFromScreenshot(screenshotDataUrl, bannerBoxCandidate, {
         maxW: 900,
@@ -413,6 +535,7 @@ export function ManualAvatarCropModal({
         ign: cleanIgn,
         uid: cleanUid,
         level: analysis?.level ?? null,
+        totalGlory: analysis?.totalGlory ?? analysis?.otherDetails?.totalGlory ?? null,
         avatarBox: exactBox,
         avatarCropMeta: {
           ...exactBox,
@@ -423,7 +546,6 @@ export function ManualAvatarCropModal({
         isFreeFireProfile: true,
         clarityReason: null,
         certain: true,
-        // Always mark manual crop confirmations as manual_override so backend HMAC validation never blocks user adjustments
         analysisProof: 'manual_override',
         issuedAt: Date.now(),
         modelUsed: analysis?.modelUsed ? `${analysis.modelUsed}+manual` : 'manual-crop',
@@ -438,10 +560,15 @@ export function ManualAvatarCropModal({
           ...exactBox,
           zoom: Number(zoom.toFixed(2)),
         },
-        requireStorageAvatar: true,
+        // Use Firebase Storage when available, and reliably save compact PNG/JPEG to Firestore if bucket isn't provisioned
+        requireStorageAvatar: false,
+        onboardingCompleted: !deferCompletion,
       });
 
-      // Only mark success AFTER Firebase Storage upload + Firestore write succeeded
+      if (savedResult.storageWarning) {
+        setStorageNote(savedResult.storageWarning);
+      }
+
       setSuccessMsg(true);
       if (onSaveSuccess) {
         onSaveSuccess(savedResult.avatarUrl);
@@ -451,13 +578,13 @@ export function ManualAvatarCropModal({
       }
       setTimeout(() => {
         onClose();
-      }, 900);
+      }, savedResult.storageWarning ? 1100 : 700);
     } catch (err) {
       setProcessing(false);
       setErrorMsg(
         formatFirestoreErrorMessage(
           err,
-          'Firebase avatar save failed. Please verify your internet connection and permissions.'
+          'Unable to save selected avatar. Please verify your internet connection and permissions.'
         )
       );
     }
@@ -481,7 +608,7 @@ export function ManualAvatarCropModal({
                 PRIME FLICK Avatar Crop Editor
               </h2>
               <p className="text-[10px] font-mono text-zinc-400 truncate">
-                1:1 Square Crop &amp; Firebase Storage Sync
+                1:1 Square Selection · Drag, Resize &amp; Save
               </p>
             </div>
           </div>
@@ -530,6 +657,15 @@ export function ManualAvatarCropModal({
           </div>
         )}
 
+        {storageNote && (
+          <div className="rounded-2xl bg-amber-500/15 border border-amber-500/45 p-3 text-[11px] text-amber-200 flex items-start gap-2">
+            <Info className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+            <span className="leading-relaxed">
+              Saved avatar directly to your profile ({storageNote})
+            </span>
+          </div>
+        )}
+
         {/* Interactive Image Canvas Viewport */}
         <div
           ref={containerRef}
@@ -557,9 +693,9 @@ export function ManualAvatarCropModal({
               draggable={false}
             />
 
-            {/* Exact 1:1 Pixel-Synced Square Crop Frame */}
+            {/* Exact 1:1 Pixel-Synced Square Crop Frame with 4 interactive corner handles */}
             <div
-              className="absolute border-2 border-[#DC143C] bg-[#DC143C]/20 cursor-move shadow-[0_0_24px_rgba(220,20,60,0.65)] flex items-end justify-end touch-none"
+              className="absolute border-2 border-[#DC143C] bg-[#DC143C]/20 cursor-move shadow-[0_0_24px_rgba(220,20,60,0.65)] touch-none"
               style={{
                 left: `${squareGeometry.leftPct}%`,
                 top: `${squareGeometry.topPct}%`,
@@ -568,29 +704,51 @@ export function ManualAvatarCropModal({
               }}
               onPointerDown={(e) => handlePointerDown('drag_box', e)}
             >
-              <div className="absolute -top-1 -left-1 w-3.5 h-3.5 border-t-2 border-l-2 border-white pointer-events-none" />
-              <div className="absolute -top-1 -right-1 w-3.5 h-3.5 border-t-2 border-r-2 border-white pointer-events-none" />
-              <div className="absolute -bottom-1 -left-1 w-3.5 h-3.5 border-b-2 border-l-2 border-white pointer-events-none" />
-              <div className="absolute -bottom-1 -right-1 w-3.5 h-3.5 border-b-2 border-r-2 border-white pointer-events-none" />
-
-              <div className="absolute inset-0 flex items-center justify-center pointer-events-none opacity-60">
-                <div className="w-1.5 h-1.5 rounded-full bg-[#DC143C] shadow-[0_0_6px_white]" />
+              {/* Top-left corner resize handle */}
+              <div
+                onPointerDown={(e) => handlePointerDown('resize', e, 'nw')}
+                title="Drag corner to resize"
+                className="absolute -top-2.5 -left-2.5 w-6 h-6 flex items-center justify-center cursor-nwse-resize touch-none"
+              >
+                <div className="w-3.5 h-3.5 rounded-full bg-white border-2 border-[#DC143C] shadow" />
               </div>
 
-              {/* Touch Resize Handle */}
+              {/* Top-right corner resize handle */}
               <div
-                className="w-9 h-9 -mr-3 -mb-3 bg-[#DC143C] rounded-full flex items-center justify-center cursor-nwse-resize border-2 border-white shadow-[0_0_12px_rgba(220,20,60,0.85)] touch-none active:scale-110 transition-transform"
-                onPointerDown={(e) => handlePointerDown('resize', e)}
+                onPointerDown={(e) => handlePointerDown('resize', e, 'ne')}
+                title="Drag corner to resize"
+                className="absolute -top-2.5 -right-2.5 w-6 h-6 flex items-center justify-center cursor-nesw-resize touch-none"
+              >
+                <div className="w-3.5 h-3.5 rounded-full bg-white border-2 border-[#DC143C] shadow" />
+              </div>
+
+              {/* Bottom-left corner resize handle */}
+              <div
+                onPointerDown={(e) => handlePointerDown('resize', e, 'sw')}
+                title="Drag corner to resize"
+                className="absolute -bottom-2.5 -left-2.5 w-6 h-6 flex items-center justify-center cursor-nesw-resize touch-none"
+              >
+                <div className="w-3.5 h-3.5 rounded-full bg-white border-2 border-[#DC143C] shadow" />
+              </div>
+
+              {/* Bottom-right primary touch resize handle */}
+              <div
+                onPointerDown={(e) => handlePointerDown('resize', e, 'se')}
                 title="Drag to resize crop square"
+                className="absolute -bottom-3 -right-3 w-8 h-8 bg-[#DC143C] rounded-full flex items-center justify-center cursor-nwse-resize border-2 border-white shadow-[0_0_12px_rgba(220,20,60,0.85)] touch-none active:scale-110 transition-transform"
               >
                 <div className="w-2.5 h-2.5 rounded-full bg-white" />
+              </div>
+
+              <div className="absolute inset-0 flex items-center justify-center pointer-events-none opacity-65">
+                <div className="w-1.5 h-1.5 rounded-full bg-[#DC143C] shadow-[0_0_6px_white]" />
               </div>
             </div>
           </div>
 
           <div className="absolute top-2.5 left-2.5 px-2.5 py-1 rounded-xl bg-black/85 border border-zinc-700/80 text-[10px] font-mono text-zinc-200 pointer-events-none backdrop-blur-md flex items-center gap-1.5">
             <Move className="w-3 h-3 text-[#DC143C]" />
-            <span>1:1 Square · Drag box or touch controls</span>
+            <span>1:1 Square · Drag box or corners</span>
           </div>
         </div>
 
@@ -690,10 +848,10 @@ export function ManualAvatarCropModal({
             </button>
           </div>
 
-          {/* Player IGN & UID Confirmation Inputs (Required for Firebase record integrity) */}
+          {/* Player IGN & UID Confirmation Inputs */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
             <label className="block text-[11px] text-zinc-400">
-              Free Fire IGN (Nickname)
+              Free Fire IGN (Player Name)
               <input
                 type="text"
                 value={ignInput}
@@ -737,14 +895,19 @@ export function ManualAvatarCropModal({
               </div>
               <div className="text-[11px] text-zinc-400">
                 {successMsg ? (
-                  <span className="text-emerald-400 font-semibold">Saved to Firebase!</span>
+                  <span className="text-emerald-400 font-semibold">Avatar Saved!</span>
                 ) : processing ? (
                   <span className="text-amber-400 font-semibold animate-pulse">
-                    Uploading to Firebase Storage...
+                    Saving avatar &amp; profile...
+                  </span>
+                ) : !previewHasDetail ? (
+                  <span className="text-amber-400 font-semibold">
+                    Area looks empty · Drag onto square avatar
                   </span>
                 ) : (
                   <span className="text-zinc-300">
-                    {Math.round(squareGeometry.sidePx)}×{Math.round(squareGeometry.sidePx)}px · Ready to save
+                    {Math.round(squareGeometry.sidePx)}×{Math.round(squareGeometry.sidePx)}px · Ready
+                    to confirm
                   </span>
                 )}
               </div>
@@ -760,12 +923,12 @@ export function ManualAvatarCropModal({
             {processing ? (
               <>
                 <Loader2 className="w-4 h-4 animate-spin" />
-                <span>Saving to Firebase...</span>
+                <span>Saving Avatar...</span>
               </>
             ) : successMsg ? (
               <>
                 <Check className="w-4 h-4 text-emerald-400" />
-                <span className="text-emerald-300">Saved Successfully!</span>
+                <span className="text-emerald-300">Avatar Confirmed!</span>
               </>
             ) : (
               <>

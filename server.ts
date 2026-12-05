@@ -294,7 +294,7 @@ async function startServer() {
       const validatedImg = validateUploadedImagePayload(imageBase64, mimeType);
       const cacheKey = crypto
         .createHash('sha256')
-        .update(`v3:${tokenPayload.sub}:${validatedImg.cleanBase64}`)
+        .update(`v5:${tokenPayload.sub}:${validatedImg.cleanBase64}`)
         .digest('hex');
       const nowMs = Date.now();
       const cachedHit = profileAnalysisCache.get(cacheKey);
@@ -409,7 +409,7 @@ async function startServer() {
       const validatedImg = await fetchValidatedStorageScreenshot(screenshotUrl);
       const cacheKey = crypto
         .createHash('sha256')
-        .update(`v3:${tokenPayload.sub}:${validatedImg.cleanBase64}`)
+        .update(`v5:${tokenPayload.sub}:${validatedImg.cleanBase64}`)
         .digest('hex');
       const nowMs = Date.now();
       const cachedHit = profileAnalysisCache.get(cacheKey);
@@ -519,6 +519,14 @@ async function startServer() {
       };
 
       if (analysisProof === 'manual_override') {
+        if (!ign || !uid || !/^[0-9]{5,15}$/.test(uid.trim()) || !hasAvatarBox || !hasAvatarCrop) {
+          res.status(400).json({
+            valid: false,
+            error:
+              'Avatar coordinates, cropped avatar image, player name, and valid UID (5-15 digits) are required.',
+          });
+          return;
+        }
         res.json({
           valid: true,
           userUid: tokenPayload.sub,

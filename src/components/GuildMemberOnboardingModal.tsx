@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   ClipboardList,
   Clock,
+  Info,
   Loader2,
   ShieldCheck,
   Sparkles,
@@ -24,12 +25,47 @@ import {
 import { formatFirestoreErrorMessage } from '../lib/firestoreUtils';
 import { cancelGuildMemberRequest, confirmExtractedPlayerProfile } from '../lib/guildService';
 import {
+  buildHorizontalBannerBoxAroundAvatar,
   cropBoxFromScreenshot,
   prepareScreenshotForAnalysis,
   type PreparedScreenshot,
 } from '../lib/imageCropUtils';
-import type { ProfileAnalysisResult } from '../types/guild';
+import type { ProfileAnalysisResult, ProfileBoundingBox } from '../types/guild';
 import { ManualAvatarCropModal } from './ManualAvatarCropModal';
+
+function hasValidAvatarBoxCoords(box: ProfileBoundingBox | null | undefined): box is ProfileBoundingBox {
+  return Boolean(
+    box &&
+      Number.isFinite(box.x) &&
+      Number.isFinite(box.y) &&
+      Number.isFinite(box.width) &&
+      Number.isFinite(box.height) &&
+      box.x >= 0 &&
+      box.y >= 0 &&
+      box.width > 1 &&
+      box.height > 1 &&
+      box.x + box.width <= 100.5 &&
+      box.y + box.height <= 100.5
+  );
+}
+
+function resolveTotalGlory(analysis: ProfileAnalysisResult | null): number | null {
+  if (!analysis) return null;
+  if (typeof analysis.totalGlory === 'number' && Number.isFinite(analysis.totalGlory)) {
+    return Math.round(analysis.totalGlory);
+  }
+  const odGlory = analysis.otherDetails?.totalGlory;
+  if (typeof odGlory === 'number' && Number.isFinite(odGlory)) {
+    return Math.round(odGlory);
+  }
+  const extra = analysis.otherDetails?.extraInfo || '';
+  const match = extra.match(/Total Glory:\s*([\d,]+)/i);
+  if (match && match[1]) {
+    const parsed = Number(match[1].replace(/,/g, ''));
+    if (Number.isFinite(parsed)) return Math.round(parsed);
+  }
+  return null;
+}
 
 export function GuildMemberOnboardingModal() {
   const {
@@ -51,6 +87,7 @@ export function GuildMemberOnboardingModal() {
   const [cooldownSec, setCooldownSec] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [storageWarningMsg, setStorageWarningMsg] = useState<string | null>(null);
   const [doneResult, setDoneResult] = useState<{ uid: string; ign: string; queued: boolean } | null>(
     null
   );
@@ -86,6 +123,7 @@ export function GuildMemberOnboardingModal() {
     setCroppedBanner(null);
     setAnalysis(null);
     setErrorMsg(null);
+    setStorageWarningMsg(null);
   };
 
   const closeModal = () => {
@@ -259,7 +297,7 @@ export function GuildMemberOnboardingModal() {
       analysis.isFreeFireProfile &&
       analysis.ign &&
       analysis.uid &&
-      analysis.avatarBox &&
+      hasValidAvatarBoxCoords(analysis.avatarBox) &&
       analysis.bannerBox &&
       croppedAvatar &&
       croppedBanner
@@ -271,6 +309,10 @@ export function GuildMemberOnboardingModal() {
 
   const handleContinueRegistration = async () => {
     if (!canConfirm || !analysis || !preparedScreenshot || !croppedAvatar) return;
+    if (!hasValidAvatarBoxCoords(analysis.avatarBox)) {
+      setErrorMsg('Avatar coordinates were missing or invalid. Please select avatar manually.');
+      return;
+    }
     setSubmitting(true);
     setErrorMsg(null);
     try {
@@ -279,7 +321,11 @@ export function GuildMemberOnboardingModal() {
         croppedAvatarDataUrl: croppedAvatar,
         croppedBannerDataUrl: croppedBanner,
         screenshotDataUrl: preparedScreenshot.dataUrl,
+        onboardingCompleted: true,
       });
+      if (result.storageWarning) {
+        setStorageWarningMsg(result.storageWarning);
+      }
       setDoneResult(result);
       setStep('done');
     } catch (err) {
@@ -290,6 +336,7 @@ export function GuildMemberOnboardingModal() {
   };
 
   const other = analysis?.otherDetails;
+  const totalGlory = resolveTotalGlory(analysis);
 
   return (
     <div
@@ -520,29 +567,43 @@ export function GuildMemberOnboardingModal() {
                     className="max-h-52 mx-auto rounded-lg object-contain border border-zinc-800"
                   />
                   {!analysis && (
-                    <button
-                      type="button"
-                      disabled={analyzing || submitting || cooldownSec > 0}
-                      onClick={() => void handleAnalyzeScreenshot()}
-                      className="w-full min-h-[44px] rounded-xl bg-[#DC143C] hover:bg-[#b91032] disabled:opacity-60 text-xs font-bold uppercase tracking-wider text-white inline-flex items-center justify-center gap-2 cursor-pointer disabled:cursor-not-allowed"
-                    >
-                      {analyzing ? (
-                        <>
-                          <Loader2 className="w-4 h-4 animate-spin" />
-                          <span>Analyzing Profile...</span>
-                        </>
-                      ) : cooldownSec > 0 ? (
-                        <>
-                          <Clock className="w-4 h-4" />
-                          <span>Rate Limited · Retry in {cooldownSec}s</span>
-                        </>
-                      ) : (
-                        <>
-                          <Sparkles className="w-4 h-4" />
-                          <span>Analyze Profile</span>
-                        </>
+                    <div className="space-y-2">
+                      <button
+                        type="button"
+                        disabled={analyzing || submitting || cooldownSec > 0}
+                        onClick={() => void handleAnalyzeScreenshot()}
+                        className="w-full min-h-[44px] rounded-xl bg-[#DC143C] hover:bg-[#b91032] disabled:opacity-60 text-xs font-bold uppercase tracking-wider text-white inline-flex items-center justify-center gap-2 cursor-pointer disabled:cursor-not-allowed"
+                      >
+                        {analyzing ? (
+                          <>
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                            <span>Analyzing Profile...</span>
+                          </>
+                        ) : cooldownSec > 0 ? (
+                          <>
+                            <Clock className="w-4 h-4" />
+                            <span>Rate Limited · Retry in {cooldownSec}s</span>
+                          </>
+                        ) : (
+                          <>
+                            <Sparkles className="w-4 h-4" />
+                            <span>Analyze Profile</span>
+                          </>
+                        )}
+                      </button>
+
+                      {errorMsg && (
+                        <button
+                          type="button"
+                          disabled={analyzing || submitting}
+                          onClick={() => setManualCropModalOpen(true)}
+                          className="w-full min-h-[42px] rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-xs font-bold uppercase tracking-wider text-white inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                        >
+                          <Camera className="w-4 h-4 text-[#DC143C]" />
+                          <span>Select Avatar Manually</span>
+                        </button>
                       )}
-                    </button>
+                    </div>
                   )}
                 </div>
               )}
@@ -589,24 +650,38 @@ export function GuildMemberOnboardingModal() {
                 screenshotDataUrl={preparedScreenshot?.dataUrl || ''}
                 isOpen={manualCropModalOpen && Boolean(preparedScreenshot)}
                 analysis={analysis}
+                deferCompletion={true}
                 onClose={() => setManualCropModalOpen(false)}
                 onCropConfirmed={async (croppedAvatarUrl, box, savedMeta) => {
                   if (!preparedScreenshot) return;
-                  setCroppedAvatar(croppedAvatarUrl);
-                  if (!croppedBanner) {
-                    const fallbackBanner = await cropBoxFromScreenshot(
+                  const nextBannerBox = buildHorizontalBannerBoxAroundAvatar(
+                    box,
+                    preparedScreenshot.width,
+                    preparedScreenshot.height,
+                    analysis?.bannerBox
+                  );
+                  let nextBanner = croppedBanner;
+                  if (!nextBanner) {
+                    const croppedBan = await cropBoxFromScreenshot(
                       preparedScreenshot.dataUrl,
-                      analysis?.bannerBox || { x: 50, y: 10, width: 45, height: 15 },
+                      nextBannerBox,
                       { maxW: 900, maxH: 300, square: false, maxChars: 145000, minPx: 4 }
                     );
-                    if (fallbackBanner) setCroppedBanner(fallbackBanner);
+                    nextBanner = croppedBan || croppedAvatarUrl;
+                  }
+                  setCroppedAvatar(croppedAvatarUrl);
+                  setCroppedBanner(nextBanner);
+                  setErrorMsg(null);
+                  if (savedMeta?.storageWarning) {
+                    setStorageWarningMsg(savedMeta.storageWarning);
                   }
                   setAnalysis({
                     ign: savedMeta?.ign || analysis?.ign || null,
                     uid: savedMeta?.uid || analysis?.uid || null,
                     level: analysis?.level ?? null,
+                    totalGlory: resolveTotalGlory(analysis),
                     avatarBox: box,
-                    bannerBox: analysis?.bannerBox || { x: 50, y: 10, width: 45, height: 15 },
+                    bannerBox: nextBannerBox,
                     otherDetails: analysis?.otherDetails ?? null,
                     isFreeFireProfile: true,
                     clarityReason: null,
@@ -616,19 +691,18 @@ export function GuildMemberOnboardingModal() {
                     modelUsed: analysis?.modelUsed ? `${analysis.modelUsed}+manual` : 'manual-crop',
                   });
                   setManualCropModalOpen(false);
-                  if (savedMeta) {
-                    setDoneResult({
-                      uid: savedMeta.uid,
-                      ign: savedMeta.ign,
-                      queued: true,
-                    });
-                    setStep('done');
-                  }
                 }}
               />
 
               {extractionReady && analysis && croppedAvatar && croppedBanner && (
                 <div className="space-y-3 rounded-xl bg-[#09090B] border border-zinc-800 p-4">
+                  {storageWarningMsg && (
+                    <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/35 text-[11px] text-amber-200 flex items-start gap-2">
+                      <Info className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                      <span>Avatar saved in compact mode ({storageWarningMsg})</span>
+                    </div>
+                  )}
+
                   <div className="flex items-center justify-between text-[11px] text-zinc-400 pb-2 border-b border-zinc-800">
                     <span className="inline-flex items-center gap-1.5 font-bold uppercase tracking-wider text-white">
                       <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
@@ -647,9 +721,14 @@ export function GuildMemberOnboardingModal() {
                           className="w-full h-full object-contain object-center"
                         />
                       </div>
-                      <span className="text-[9px] text-zinc-400 text-center">
-                        Square Avatar
-                      </span>
+                      <button
+                        type="button"
+                        disabled={analyzing || submitting}
+                        onClick={() => setManualCropModalOpen(true)}
+                        className="text-[10px] font-semibold text-[#DC143C] hover:underline cursor-pointer disabled:opacity-50"
+                      >
+                        Adjust Avatar Manually
+                      </button>
                     </div>
 
                     <div className="space-y-1.5 text-xs">
@@ -661,7 +740,7 @@ export function GuildMemberOnboardingModal() {
                       </div>
                       <div className="rounded-lg bg-[#141418] border border-zinc-800 px-3 py-2 flex items-center justify-between gap-2">
                         <span className="text-[10px] font-mono uppercase text-zinc-400">
-                          UID:
+                          Free Fire UID:
                         </span>
                         <span className="font-mono-tabular font-bold text-white truncate">
                           {analysis.uid}
@@ -669,10 +748,10 @@ export function GuildMemberOnboardingModal() {
                       </div>
                       <div className="rounded-lg bg-[#141418] border border-zinc-800 px-3 py-2 flex items-center justify-between gap-2">
                         <span className="text-[10px] font-mono uppercase text-zinc-400">
-                          Level:
+                          Player Level:
                         </span>
                         <span className="font-mono-tabular font-bold text-white">
-                          {analysis.level ?? 'Not detected'}
+                          {analysis.level !== null ? `Lv.${analysis.level}` : 'Not detected'}
                         </span>
                       </div>
                     </div>
@@ -693,6 +772,7 @@ export function GuildMemberOnboardingModal() {
                   </div>
 
                   <div className="text-[11px] text-zinc-400 truncate">
+                    {totalGlory !== null ? `Total Glory: ${totalGlory.toLocaleString()} · ` : ''}
                     Likes:{' '}
                     {other?.likes !== null && other?.likes !== undefined
                       ? other.likes.toLocaleString()
@@ -742,7 +822,7 @@ export function GuildMemberOnboardingModal() {
                   ) : (
                     <>
                       <Upload className="w-4 h-4" />
-                      <span>CONTINUE</span>
+                      <span>Continue</span>
                     </>
                   )}
                 </button>
