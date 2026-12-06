@@ -86,7 +86,10 @@ export function Sidebar({
   const [sidebarAvatarFailed, setSidebarAvatarFailed] = useState(false);
 
   const playerAvatarRaw =
-    verifiedMember?.avatarUrl || userProfile?.freeFireProfile?.avatarUrl || null;
+    verifiedMember?.avatarUrl ||
+    userProfile?.freeFireProfile?.avatarUrl ||
+    userProfile?.photoURL ||
+    null;
   const playerAvatarSrc = playerAvatarRaw ? resolvePublicAssetUrl(playerAvatarRaw) : null;
   const playerDisplayName =
     verifiedMember?.ign ||

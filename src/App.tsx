@@ -106,7 +106,10 @@ function PrimeFlickShell() {
   });
 
   const activeAvatarRaw =
-    verifiedMember?.avatarUrl || userProfile?.freeFireProfile?.avatarUrl || null;
+    verifiedMember?.avatarUrl ||
+    userProfile?.freeFireProfile?.avatarUrl ||
+    userProfile?.photoURL ||
+    null;
   const headerAvatarUrl = activeAvatarRaw ? resolvePublicAssetUrl(activeAvatarRaw) : null;
   const headerIgn =
     verifiedMember?.ign ||

@@ -113,6 +113,7 @@ export async function uploadPrivateEvidenceFile(params: {
   folderId: string;
   allowVideo: boolean;
   onProgress?: (pct: number) => void;
+  signal?: AbortSignal;
 }): Promise<MediaAttachmentItem> {
   const user = auth.currentUser;
   if (!user || !user.emailVerified) {
@@ -120,6 +121,9 @@ export async function uploadPrivateEvidenceFile(params: {
   }
   if (!storage) {
     throw new Error('Firebase Storage is not initialized in this browser session.');
+  }
+  if (params.signal?.aborted) {
+    throw new Error('Upload cancelled by user.');
   }
 
   const validated = await validateFileOnBackend({
@@ -149,12 +153,40 @@ export async function uploadPrivateEvidenceFile(params: {
     const task = uploadBytesResumable(fileRef, params.file, {
       contentType: validated.normalizedMime,
     });
-    const timer = setTimeout(() => {
+    let settled = false;
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      if (params.signal) {
+        params.signal.removeEventListener('abort', handleAbort);
+      }
+    };
+
+    const handleAbort = () => {
+      if (settled) return;
+      settled = true;
       try {
         task.cancel();
       } catch {
         // ignore cancel error
       }
+      cleanup();
+      reject(new Error('Upload cancelled by user.'));
+    };
+
+    if (params.signal) {
+      params.signal.addEventListener('abort', handleAbort, { once: true });
+    }
+
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try {
+        task.cancel();
+      } catch {
+        // ignore cancel error
+      }
+      cleanup();
       reject(
         new Error(
           `Upload timed out after 45s on Firebase Storage bucket "${firebaseConfig.storageBucket}". Check your network connection and retry.`
@@ -170,16 +202,22 @@ export async function uploadPrivateEvidenceFile(params: {
         }
       },
       (err) => {
-        clearTimeout(timer);
+        if (settled) return;
+        settled = true;
+        cleanup();
         reject(new Error(diagnoseFirebaseStorageError(err, firebaseConfig.storageBucket, bucketHealth)));
       },
       async () => {
         try {
           const downloadUrl = await getDownloadURL(task.snapshot.ref);
-          clearTimeout(timer);
+          if (settled) return;
+          settled = true;
+          cleanup();
           resolve(downloadUrl);
         } catch (err) {
-          clearTimeout(timer);
+          if (settled) return;
+          settled = true;
+          cleanup();
           reject(
             new Error(diagnoseFirebaseStorageError(err, firebaseConfig.storageBucket, bucketHealth))
           );
@@ -201,6 +239,7 @@ export async function uploadChatMediaFile(params: {
   file: File;
   messageId: string;
   onProgress?: (pct: number) => void;
+  signal?: AbortSignal;
 }): Promise<{ type: 'image' | 'video'; url: string; name: string }> {
   const user = auth.currentUser;
   if (!user || !user.emailVerified) {
@@ -208,6 +247,9 @@ export async function uploadChatMediaFile(params: {
   }
   if (!storage) {
     throw new Error('Firebase Storage is not initialized in this browser session.');
+  }
+  if (params.signal?.aborted) {
+    throw new Error('Upload cancelled by user.');
   }
 
   const validated = await validateFileOnBackend({
@@ -237,12 +279,40 @@ export async function uploadChatMediaFile(params: {
     const task = uploadBytesResumable(fileRef, params.file, {
       contentType: validated.normalizedMime,
     });
-    const timer = setTimeout(() => {
+    let settled = false;
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      if (params.signal) {
+        params.signal.removeEventListener('abort', handleAbort);
+      }
+    };
+
+    const handleAbort = () => {
+      if (settled) return;
+      settled = true;
       try {
         task.cancel();
       } catch {
         // ignore cancel error
       }
+      cleanup();
+      reject(new Error('Upload cancelled by user.'));
+    };
+
+    if (params.signal) {
+      params.signal.addEventListener('abort', handleAbort, { once: true });
+    }
+
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try {
+        task.cancel();
+      } catch {
+        // ignore cancel error
+      }
+      cleanup();
       reject(
         new Error(
           `Upload timed out after 45s on Firebase Storage bucket "${firebaseConfig.storageBucket}". Check your network connection and retry.`
@@ -258,16 +328,22 @@ export async function uploadChatMediaFile(params: {
         }
       },
       (err) => {
-        clearTimeout(timer);
+        if (settled) return;
+        settled = true;
+        cleanup();
         reject(new Error(diagnoseFirebaseStorageError(err, firebaseConfig.storageBucket, bucketHealth)));
       },
       async () => {
         try {
           const downloadUrl = await getDownloadURL(task.snapshot.ref);
-          clearTimeout(timer);
+          if (settled) return;
+          settled = true;
+          cleanup();
           resolve(downloadUrl);
         } catch (err) {
-          clearTimeout(timer);
+          if (settled) return;
+          settled = true;
+          cleanup();
           reject(
             new Error(diagnoseFirebaseStorageError(err, firebaseConfig.storageBucket, bucketHealth))
           );

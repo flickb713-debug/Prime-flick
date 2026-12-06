@@ -845,6 +845,17 @@ function dataUrlToUploadBlob(dataUrl: string): { blob: Blob; ext: string; conten
   };
 }
 
+function inferProfileImageMime(file: File): string {
+  const rawMime = (file.type || '').trim().toLowerCase();
+  if (rawMime === 'image/jpg') return 'image/jpeg';
+  if (rawMime) return rawMime;
+  const lower = (file.name || '').toLowerCase();
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  return '';
+}
+
 function uploadBlobResumableWithTimeout(params: {
   objectPath: string;
   blob: Blob;
@@ -852,19 +863,52 @@ function uploadBlobResumableWithTimeout(params: {
   timeoutMs: number;
   bucketName: string;
   onProgress?: (pct: number) => void;
+  signal?: AbortSignal;
 }): Promise<string> {
+  if (params.signal?.aborted) {
+    return Promise.reject(new Error('Upload cancelled before starting.'));
+  }
+
   const fileRef = storageRef(storage, params.objectPath);
 
   return new Promise<string>((resolve, reject) => {
     const task = uploadBytesResumable(fileRef, params.blob, {
       contentType: params.contentType,
     });
+    let settled = false;
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      if (params.signal) {
+        params.signal.removeEventListener('abort', handleAbort);
+      }
+    };
+
+    const handleAbort = () => {
+      if (settled) return;
+      settled = true;
+      try {
+        task.cancel();
+      } catch {
+        // ignore cancel error
+      }
+      cleanup();
+      reject(new Error('Upload cancelled by user.'));
+    };
+
+    if (params.signal) {
+      params.signal.addEventListener('abort', handleAbort, { once: true });
+    }
+
     const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
       try {
         task.cancel();
       } catch {
         // ignore cancel failure
       }
+      cleanup();
       reject(
         new Error(
           `Firebase Storage upload timed out after ${Math.round(params.timeoutMs / 1000)}s on bucket "${params.bucketName}".`
@@ -880,16 +924,22 @@ function uploadBlobResumableWithTimeout(params: {
         }
       },
       (err) => {
-        clearTimeout(timer);
+        if (settled) return;
+        settled = true;
+        cleanup();
         reject(err);
       },
       async () => {
         try {
           const downloadUrl = await getDownloadURL(task.snapshot.ref);
-          clearTimeout(timer);
+          if (settled) return;
+          settled = true;
+          cleanup();
           resolve(downloadUrl);
         } catch (err) {
-          clearTimeout(timer);
+          if (settled) return;
+          settled = true;
+          cleanup();
           reject(err);
         }
       }
@@ -990,6 +1040,7 @@ export async function uploadProfileMediaFile(params: {
   folder: 'avatars' | 'banners';
   fileKey: string;
   onProgress?: (pct: number) => void;
+  signal?: AbortSignal;
 }): Promise<string> {
   const user = auth.currentUser;
   if (!user || !user.emailVerified) {
@@ -998,9 +1049,11 @@ export async function uploadProfileMediaFile(params: {
   if (!storage) {
     throw new Error('Firebase Storage is not initialized in this browser session.');
   }
+  if (params.signal?.aborted) {
+    throw new Error('Upload cancelled by user.');
+  }
 
-  const rawMime = (params.file.type || '').toLowerCase();
-  const normalizedMime = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
+  const normalizedMime = inferProfileImageMime(params.file);
   if (!ALLOWED_PROFILE_IMAGE_MIMES.has(normalizedMime)) {
     throw new Error('Only JPG, PNG, or WEBP images are supported for Profile Logo and Banner.');
   }
@@ -1038,6 +1091,7 @@ export async function uploadProfileMediaFile(params: {
       timeoutMs: 30000,
       bucketName,
       onProgress: params.onProgress,
+      signal: params.signal,
     });
     const safeRemoteUrl = sanitizeSafeUrl(url);
     if (!safeRemoteUrl || !safeRemoteUrl.startsWith('https://')) {
@@ -1055,6 +1109,7 @@ export async function updateAccountProfileMedia(params: {
   onLogoProgress?: (pct: number) => void;
   onBannerProgress?: (pct: number) => void;
   onStatus?: (message: string) => void;
+  signal?: AbortSignal;
 }): Promise<{ avatarUrl: string | null; bannerUrl: string | null }> {
   const user = auth.currentUser;
   if (!user || !user.emailVerified) {
@@ -1080,6 +1135,7 @@ export async function updateAccountProfileMedia(params: {
       folder: 'avatars',
       fileKey: existingFf?.uid ? `logo_${existingFf.uid}` : 'account_logo',
       onProgress: params.onLogoProgress,
+      signal: params.signal,
     });
   }
 
@@ -1090,6 +1146,7 @@ export async function updateAccountProfileMedia(params: {
       folder: 'banners',
       fileKey: existingFf?.uid ? `banner_${existingFf.uid}` : 'account_banner',
       onProgress: params.onBannerProgress,
+      signal: params.signal,
     });
   }
 

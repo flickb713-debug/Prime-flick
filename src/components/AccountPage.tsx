@@ -84,6 +84,7 @@ export function AccountPage() {
 
   const logoInputRef = useRef<HTMLInputElement | null>(null);
   const bannerInputRef = useRef<HTMLInputElement | null>(null);
+  const uploadAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     setLogoFailed(false);
@@ -120,8 +121,12 @@ export function AccountPage() {
   };
 
   const closeEditModal = () => {
-    if (saving) return;
+    if (saving && uploadAbortRef.current) {
+      uploadAbortRef.current.abort();
+      uploadAbortRef.current = null;
+    }
     clearPendingPreviews();
+    setSaving(false);
     setEditOpen(false);
   };
 
@@ -130,7 +135,13 @@ export function AccountPage() {
     if (!file) return;
     setErrorMessage(null);
 
-    const mime = (file.type || '').toLowerCase();
+    let mime = (file.type || '').trim().toLowerCase();
+    if (!mime) {
+      const lower = (file.name || '').toLowerCase();
+      if (lower.endsWith('.png')) mime = 'image/png';
+      else if (lower.endsWith('.webp')) mime = 'image/webp';
+      else if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) mime = 'image/jpeg';
+    }
     if (!ALLOWED_IMAGE_TYPES.has(mime)) {
       setErrorMessage('Please choose a valid JPG, PNG, or WEBP image.');
       return;
@@ -160,6 +171,8 @@ export function AccountPage() {
       return;
     }
 
+    const controller = new AbortController();
+    uploadAbortRef.current = controller;
     setSaving(true);
     setErrorMessage(null);
     setSuccessMessage(null);
@@ -173,6 +186,7 @@ export function AccountPage() {
         onLogoProgress: (pct) => setLogoProgress(pct),
         onBannerProgress: (pct) => setBannerProgress(pct),
         onStatus: (msg) => setStatusMessage(msg),
+        signal: controller.signal,
       });
 
       clearPendingPreviews();
@@ -185,6 +199,7 @@ export function AccountPage() {
         err instanceof Error ? err.message : 'Failed to upload profile media to Firebase Storage.'
       );
     } finally {
+      uploadAbortRef.current = null;
       setSaving(false);
       setStatusMessage(null);
       setLogoProgress(null);
@@ -445,10 +460,9 @@ export function AccountPage() {
               </div>
               <button
                 type="button"
-                disabled={saving}
                 onClick={closeEditModal}
                 aria-label="Close Edit Profile"
-                className="min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center text-zinc-400 hover:text-white hover:bg-[#212121] cursor-pointer disabled:opacity-40"
+                className="min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center text-zinc-400 hover:text-white hover:bg-[#212121] cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -630,11 +644,10 @@ export function AccountPage() {
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    disabled={saving}
                     onClick={closeEditModal}
-                    className="min-h-[42px] px-4 rounded-xl bg-[#212121] border border-[#3A3A3A] text-xs font-semibold text-zinc-200 cursor-pointer disabled:opacity-50"
+                    className="min-h-[42px] px-4 rounded-xl bg-[#212121] border border-[#3A3A3A] text-xs font-semibold text-zinc-200 cursor-pointer"
                   >
-                    Cancel
+                    {saving ? 'Cancel Upload' : 'Cancel'}
                   </button>
                   <button
                     type="submit"
