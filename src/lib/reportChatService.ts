@@ -128,11 +128,17 @@ export async function uploadPrivateEvidenceFile(params: {
     allowVideo: params.allowVideo,
   });
 
-  const bucketHealth = await checkStorageBucketAvailability(firebaseConfig.storageBucket);
-  if (!bucketHealth.available && bucketHealth.statusCode === 404) {
+  const bucketHealth = await checkStorageBucketAvailability(firebaseConfig.storageBucket, true);
+  if (!bucketHealth.available && bucketHealth.status === 'not_activated') {
     throw new Error(
       bucketHealth.reason ||
-        `Firebase Storage bucket "${firebaseConfig.storageBucket}" is not provisioned in Firebase Console.`
+        `Firebase Storage bucket "${firebaseConfig.storageBucket}" is not provisioned in Firebase Console (HTTP 404).`
+    );
+  }
+  if (bucketHealth.status === 'permission_error') {
+    throw new Error(
+      bucketHealth.reason ||
+        `Firebase Storage permission denied on bucket "${firebaseConfig.storageBucket}".`
     );
   }
 
@@ -143,6 +149,19 @@ export async function uploadPrivateEvidenceFile(params: {
     const task = uploadBytesResumable(fileRef, params.file, {
       contentType: validated.normalizedMime,
     });
+    const timer = setTimeout(() => {
+      try {
+        task.cancel();
+      } catch {
+        // ignore cancel error
+      }
+      reject(
+        new Error(
+          `Upload timed out after 45s on Firebase Storage bucket "${firebaseConfig.storageBucket}". Check your network connection and retry.`
+        )
+      );
+    }, 45000);
+
     task.on(
       'state_changed',
       (snap) => {
@@ -151,13 +170,16 @@ export async function uploadPrivateEvidenceFile(params: {
         }
       },
       (err) => {
+        clearTimeout(timer);
         reject(new Error(diagnoseFirebaseStorageError(err, firebaseConfig.storageBucket, bucketHealth)));
       },
       async () => {
         try {
           const downloadUrl = await getDownloadURL(task.snapshot.ref);
+          clearTimeout(timer);
           resolve(downloadUrl);
         } catch (err) {
+          clearTimeout(timer);
           reject(
             new Error(diagnoseFirebaseStorageError(err, firebaseConfig.storageBucket, bucketHealth))
           );
@@ -194,11 +216,17 @@ export async function uploadChatMediaFile(params: {
     allowVideo: true,
   });
 
-  const bucketHealth = await checkStorageBucketAvailability(firebaseConfig.storageBucket);
-  if (!bucketHealth.available && bucketHealth.statusCode === 404) {
+  const bucketHealth = await checkStorageBucketAvailability(firebaseConfig.storageBucket, true);
+  if (!bucketHealth.available && bucketHealth.status === 'not_activated') {
     throw new Error(
       bucketHealth.reason ||
-        `Firebase Storage bucket "${firebaseConfig.storageBucket}" is not provisioned in Firebase Console.`
+        `Firebase Storage bucket "${firebaseConfig.storageBucket}" is not provisioned in Firebase Console (HTTP 404).`
+    );
+  }
+  if (bucketHealth.status === 'permission_error') {
+    throw new Error(
+      bucketHealth.reason ||
+        `Firebase Storage permission denied on bucket "${firebaseConfig.storageBucket}".`
     );
   }
 
@@ -209,6 +237,19 @@ export async function uploadChatMediaFile(params: {
     const task = uploadBytesResumable(fileRef, params.file, {
       contentType: validated.normalizedMime,
     });
+    const timer = setTimeout(() => {
+      try {
+        task.cancel();
+      } catch {
+        // ignore cancel error
+      }
+      reject(
+        new Error(
+          `Upload timed out after 45s on Firebase Storage bucket "${firebaseConfig.storageBucket}". Check your network connection and retry.`
+        )
+      );
+    }, 45000);
+
     task.on(
       'state_changed',
       (snap) => {
@@ -217,13 +258,16 @@ export async function uploadChatMediaFile(params: {
         }
       },
       (err) => {
+        clearTimeout(timer);
         reject(new Error(diagnoseFirebaseStorageError(err, firebaseConfig.storageBucket, bucketHealth)));
       },
       async () => {
         try {
           const downloadUrl = await getDownloadURL(task.snapshot.ref);
+          clearTimeout(timer);
           resolve(downloadUrl);
         } catch (err) {
+          clearTimeout(timer);
           reject(
             new Error(diagnoseFirebaseStorageError(err, firebaseConfig.storageBucket, bucketHealth))
           );
@@ -306,6 +350,7 @@ export async function submitWebsiteFeedback(params: {
   title: string;
   message: string;
   attachmentUrl?: string | null;
+  attachmentType?: 'image' | 'video' | null;
   attachmentName?: string | null;
   userName: string;
 }): Promise<string> {
@@ -327,6 +372,7 @@ export async function submitWebsiteFeedback(params: {
       title: params.title.trim().slice(0, 150),
       message: params.message.trim().slice(0, 3000),
       attachmentUrl: params.attachmentUrl || null,
+      attachmentType: params.attachmentUrl ? params.attachmentType || 'image' : null,
       attachmentName: params.attachmentName ? params.attachmentName.slice(0, 160) : null,
       status: 'pending',
       assignedToUid: null,

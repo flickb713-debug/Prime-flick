@@ -993,13 +993,21 @@ export function ControlCenterView({ onFeedback, initialSection = 'reports' }: Co
                       )}
                     </div>
                     <p className="text-sm text-zinc-200 whitespace-pre-wrap">{selectedFeedback.message}</p>
-                    {selectedFeedback.attachmentUrl && (
-                      <img
-                        src={selectedFeedback.attachmentUrl}
-                        alt={selectedFeedback.attachmentName || 'Attachment'}
-                        className="max-h-56 rounded-xl border border-[#3A3A3A] object-contain bg-black"
-                      />
-                    )}
+                    {selectedFeedback.attachmentUrl &&
+                      (selectedFeedback.attachmentType === 'video' ||
+                      /\.(mp4|webm|mov)(\?|$)/i.test(selectedFeedback.attachmentUrl) ? (
+                        <video
+                          src={selectedFeedback.attachmentUrl}
+                          controls
+                          className="max-h-56 w-full max-w-md rounded-xl border border-[#3A3A3A] bg-black"
+                        />
+                      ) : (
+                        <img
+                          src={selectedFeedback.attachmentUrl}
+                          alt={selectedFeedback.attachmentName || 'Attachment'}
+                          className="max-h-56 rounded-xl border border-[#3A3A3A] object-contain bg-black"
+                        />
+                      ))}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-[#3A3A3A]">
                       <div>
                         <label className="block text-[11px] text-zinc-400 mb-1">Status</label>

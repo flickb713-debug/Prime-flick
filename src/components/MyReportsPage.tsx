@@ -390,13 +390,20 @@ export function MyReportsPage() {
                   </div>
                 </div>
                 <p className="text-sm text-zinc-700 dark:text-zinc-200 whitespace-pre-wrap">{item.message}</p>
-                {item.attachmentUrl && (
-                  <img
-                    src={item.attachmentUrl}
-                    alt={item.attachmentName || 'Feedback attachment'}
-                    className="max-w-xs h-32 object-cover rounded-xl border border-zinc-200 dark:border-[#3A3A3A]"
-                  />
-                )}
+                {item.attachmentUrl &&
+                  (item.attachmentType === 'video' || /\.(mp4|webm|mov)(\?|$)/i.test(item.attachmentUrl) ? (
+                    <video
+                      src={item.attachmentUrl}
+                      controls
+                      className="max-w-xs h-36 rounded-xl border border-zinc-200 dark:border-[#3A3A3A] bg-black"
+                    />
+                  ) : (
+                    <img
+                      src={item.attachmentUrl}
+                      alt={item.attachmentName || 'Feedback attachment'}
+                      className="max-w-xs h-32 object-cover rounded-xl border border-zinc-200 dark:border-[#3A3A3A]"
+                    />
+                  ))}
                 {item.adminReply && (
                   <div className="rounded-xl bg-[#DC143C]/10 border border-[#DC143C]/30 p-4 space-y-1">
                     <div className="text-xs font-bold uppercase tracking-wider text-[#DC143C]">

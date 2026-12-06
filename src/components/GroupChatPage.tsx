@@ -1047,23 +1047,51 @@ export function GroupChatPage() {
 
         {/* Pending Media Preview */}
         {pendingMedia && (
-          <div className="px-3 py-2 rounded-xl bg-zinc-100 dark:bg-[#303030] flex items-center justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0">
-              {pendingMedia.kind === 'image' ? (
-                <img src={pendingMedia.previewUrl} alt="Preview" className="w-12 h-12 rounded-lg object-cover" />
-              ) : (
-                <video src={pendingMedia.previewUrl} className="w-16 h-12 rounded-lg object-cover bg-black" />
-              )}
-              <div className="min-w-0 text-xs">
-                <div className="font-semibold text-zinc-900 dark:text-white truncate">{pendingMedia.file.name}</div>
-                <div className="text-zinc-500">
-                  {uploadProgress !== null ? `Uploading ${uploadProgress}%...` : 'Ready to send'}
+          <div className="px-3 py-2.5 rounded-xl bg-zinc-100 dark:bg-[#303030] border border-zinc-200 dark:border-[#3A3A3A] space-y-2">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                {pendingMedia.kind === 'image' ? (
+                  <img
+                    src={pendingMedia.previewUrl}
+                    alt="Attachment preview"
+                    className="w-14 h-14 rounded-lg object-cover border border-black/30 shrink-0"
+                  />
+                ) : (
+                  <video
+                    src={pendingMedia.previewUrl}
+                    controls
+                    className="w-24 h-14 rounded-lg object-cover bg-black border border-black/30 shrink-0"
+                  />
+                )}
+                <div className="min-w-0 text-xs space-y-0.5">
+                  <div className="font-semibold text-zinc-900 dark:text-white truncate">
+                    {pendingMedia.file.name}
+                  </div>
+                  <div className="font-mono-tabular text-[11px] text-zinc-500 dark:text-[#A1A1AA]">
+                    {uploadProgress !== null
+                      ? `Uploading ${uploadProgress}%...`
+                      : `${pendingMedia.kind === 'image' ? 'Image' : 'Video'} · ${(pendingMedia.file.size / (1024 * 1024)).toFixed(2)} MB · Ready to send`}
+                  </div>
                 </div>
               </div>
+              <button
+                type="button"
+                disabled={sending}
+                onClick={clearPendingMedia}
+                aria-label="Remove attachment"
+                className="min-w-[36px] min-h-[36px] rounded-lg flex items-center justify-center text-zinc-400 hover:text-red-400 cursor-pointer disabled:opacity-40"
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
-            <button type="button" disabled={sending} onClick={clearPendingMedia} className="text-zinc-400 hover:text-red-400 cursor-pointer">
-              <X className="w-4 h-4" />
-            </button>
+            {uploadProgress !== null && (
+              <div className="w-full h-1.5 rounded-full bg-zinc-300 dark:bg-zinc-800 overflow-hidden">
+                <div
+                  className="h-full bg-[#DC143C] transition-all duration-150"
+                  style={{ width: `${Math.min(100, Math.max(4, uploadProgress))}%` }}
+                />
+              </div>
+            )}
           </div>
         )}
 

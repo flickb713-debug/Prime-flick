@@ -12,9 +12,11 @@ import {
   MessageSquare,
   Moon,
   PanelLeftClose,
+  Settings,
   ShieldCheck,
   Sun,
   Trophy,
+  User,
   Users,
   X,
 } from 'lucide-react';
@@ -311,6 +313,28 @@ export function Sidebar({
           </button>
         )}
 
+        {user && !embeddedPreview && (
+          <button
+            type="button"
+            onClick={() => navigate('account')}
+            className={navItemClass(currentActivePage === 'account')}
+          >
+            <User className="w-4 h-4 shrink-0" style={{ color: accent }} />
+            <span className="whitespace-nowrap">Account</span>
+          </button>
+        )}
+
+        {!embeddedPreview && (
+          <button
+            type="button"
+            onClick={() => navigate('settings')}
+            className={navItemClass(currentActivePage === 'settings')}
+          >
+            <Settings className="w-4 h-4 shrink-0" style={{ color: accent }} />
+            <span className="whitespace-nowrap">Settings</span>
+          </button>
+        )}
+
         {user && !embeddedPreview && !isOwner && (
           <button
             type="button"
@@ -352,7 +376,11 @@ export function Sidebar({
         {!embeddedPreview &&
           (user ? (
             <div className="px-3 py-2 rounded-xl bg-zinc-200/50 dark:bg-[#212121] border border-zinc-200 dark:border-[#3A3A3A] flex items-center justify-between gap-2.5">
-              <div className="flex items-center gap-2.5 min-w-0">
+              <button
+                type="button"
+                onClick={() => navigate('account')}
+                className="flex items-center gap-2.5 min-w-0 text-left cursor-pointer rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#DC143C]"
+              >
                 {playerAvatarSrc && !sidebarAvatarFailed ? (
                   <img
                     src={playerAvatarSrc}
@@ -374,7 +402,7 @@ export function Sidebar({
                     {verificationSubLabel}
                   </p>
                 </div>
-              </div>
+              </button>
               <button
                 type="button"
                 onClick={requestSignOut}

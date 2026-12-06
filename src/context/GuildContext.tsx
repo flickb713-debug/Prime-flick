@@ -177,7 +177,7 @@ export function GuildProvider({ children }: { children: React.ReactNode }) {
   const [activePage, setActivePageState] = useState<NavPage>(() => {
     if (typeof window === 'undefined') return 'home';
     const rawPage = new URLSearchParams(window.location.search).get('page');
-    const allowed: NavPage[] = ['home', 'player', 'leaderboard', 'chat', 'report', 'about'];
+    const allowed: NavPage[] = ['home', 'player', 'leaderboard', 'chat', 'report', 'account', 'settings', 'about'];
     return allowed.includes(rawPage as NavPage) ? (rawPage as NavPage) : 'home';
   });
   const pageHistoryRef = useRef<NavPage[]>([]);
@@ -741,7 +741,7 @@ export function GuildProvider({ children }: { children: React.ReactNode }) {
     setOwnerChatMessages([]);
     setActivityLogs([]);
     pageHistoryRef.current = [];
-    if (activePage === 'admin' || activePage === 'my_reports') {
+    if (activePage === 'admin' || activePage === 'my_reports' || activePage === 'account') {
       setActivePageState('home');
     }
   };

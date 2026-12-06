@@ -45,7 +45,12 @@ try {
   db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
   auth = getAuth(app);
   try {
-    storage = getStorage(app);
+    const bucketUrl = firebaseConfig.storageBucket?.trim()
+      ? firebaseConfig.storageBucket.trim().startsWith('gs://')
+        ? firebaseConfig.storageBucket.trim()
+        : `gs://${firebaseConfig.storageBucket.trim()}`
+      : undefined;
+    storage = bucketUrl ? getStorage(app, bucketUrl) : getStorage(app);
     storage.maxUploadRetryTime = 15000;
     storage.maxOperationRetryTime = 15000;
   } catch (storageErr) {

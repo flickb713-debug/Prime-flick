@@ -5,6 +5,8 @@ export type NavPage =
   | 'chat'
   | 'report'
   | 'my_reports'
+  | 'account'
+  | 'settings'
   | 'about'
   | 'admin';
 
@@ -95,6 +97,7 @@ export interface AppUserProfile {
   staffRole: StaffRole;
   customRoleId: string | null;
   disabled: boolean;
+  accountBannerUrl?: string | null;
   freeFireProfile?: UserFreeFireProfile | null;
   createdAt?: unknown;
   lastLoginAt?: unknown;
@@ -529,6 +532,7 @@ export interface WebsiteFeedbackRecord {
   title: string;
   message: string;
   attachmentUrl: string | null;
+  attachmentType?: 'image' | 'video' | null;
   attachmentName: string | null;
   status: ReportLifecycleStatus;
   assignedToUid: string | null;

@@ -62,10 +62,11 @@ export function ReportCenterPage() {
   const [feedbackCategory, setFeedbackCategory] = useState<FeedbackCategory>('Website Improvement');
   const [feedbackTitle, setFeedbackTitle] = useState('');
   const [feedbackMessage, setFeedbackMessage] = useState('');
-  const [feedbackPhoto, setFeedbackPhoto] = useState<PendingLocalMedia | null>(null);
+  const [feedbackMedia, setFeedbackMedia] = useState<PendingLocalMedia | null>(null);
 
   const [submitting, setSubmitting] = useState(false);
   const [uploadStatusText, setUploadStatusText] = useState<string | null>(null);
+  const [uploadProgressPct, setUploadProgressPct] = useState<number | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [submittedConfirmation, setSubmittedConfirmation] = useState<{
     kind: 'report' | 'feedback';
@@ -76,6 +77,7 @@ export function ReportCenterPage() {
   const reportPhotoInputRef = useRef<HTMLInputElement | null>(null);
   const reportVideoInputRef = useRef<HTMLInputElement | null>(null);
   const feedbackPhotoInputRef = useRef<HTMLInputElement | null>(null);
+  const feedbackVideoInputRef = useRef<HTMLInputElement | null>(null);
 
   const isPlayerRequired = useMemo(
     () => PLAYER_REQUIRED_REPORT_CATEGORIES.has(reportCategory),
@@ -146,30 +148,41 @@ export function ReportCenterPage() {
     });
   };
 
-  const handleSelectFeedbackPhoto = (files: FileList | null) => {
+  const handleSelectFeedbackMedia = (files: FileList | null, kind: 'image' | 'video') => {
     const file = files?.[0];
     if (!file) return;
     setErrorMsg(null);
-    if (!['image/jpeg', 'image/jpg', 'image/png', 'image/webp'].includes(file.type.toLowerCase())) {
-      setErrorMsg('Feedback photo must be JPG, PNG, or WEBP.');
-      return;
+    if (kind === 'image') {
+      if (!['image/jpeg', 'image/jpg', 'image/png', 'image/webp'].includes(file.type.toLowerCase())) {
+        setErrorMsg('Feedback photo must be JPG, PNG, or WEBP.');
+        return;
+      }
+      if (file.size > 4 * 1024 * 1024) {
+        setErrorMsg('Feedback photo must be under 4 MB.');
+        return;
+      }
+    } else {
+      if (!['video/mp4', 'video/webm', 'video/quicktime'].includes(file.type.toLowerCase())) {
+        setErrorMsg('Feedback video must be MP4, WEBM, or MOV.');
+        return;
+      }
+      if (file.size > 15 * 1024 * 1024) {
+        setErrorMsg('Feedback video must be under 15 MB.');
+        return;
+      }
     }
-    if (file.size > 4 * 1024 * 1024) {
-      setErrorMsg('Feedback photo must be under 4 MB.');
-      return;
-    }
-    if (feedbackPhoto) URL.revokeObjectURL(feedbackPhoto.previewUrl);
-    setFeedbackPhoto({
-      id: `fb_img_${Date.now()}`,
+    if (feedbackMedia) URL.revokeObjectURL(feedbackMedia.previewUrl);
+    setFeedbackMedia({
+      id: `fb_media_${Date.now()}`,
       file,
-      kind: 'image',
+      kind,
       previewUrl: URL.createObjectURL(file),
     });
   };
 
-  const clearFeedbackPhoto = () => {
-    if (feedbackPhoto) URL.revokeObjectURL(feedbackPhoto.previewUrl);
-    setFeedbackPhoto(null);
+  const clearFeedbackMedia = () => {
+    if (feedbackMedia) URL.revokeObjectURL(feedbackMedia.previewUrl);
+    setFeedbackMedia(null);
   };
 
   const handleSubmitReport = async (e: React.FormEvent) => {
@@ -197,6 +210,7 @@ export function ReportCenterPage() {
     }
 
     setSubmitting(true);
+    setUploadProgressPct(reportAttachments.length > 0 ? 0 : null);
     const reportId = `rep_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
     try {
@@ -211,6 +225,7 @@ export function ReportCenterPage() {
           folderId: reportId,
           allowVideo: true,
           onProgress: (pct) => {
+            setUploadProgressPct(pct);
             setUploadStatusText(
               `Uploading ${item.kind} ${i + 1}/${reportAttachments.length} (${pct}%)...`
             );
@@ -219,6 +234,7 @@ export function ReportCenterPage() {
         uploadedAttachments.push(uploaded);
       }
 
+      setUploadProgressPct(null);
       setUploadStatusText('Saving private report record...');
       const { submitWebsiteReport } = await import('../lib/reportChatService');
       await submitWebsiteReport({
@@ -252,6 +268,7 @@ export function ReportCenterPage() {
     } finally {
       setSubmitting(false);
       setUploadStatusText(null);
+      setUploadProgressPct(null);
     }
   };
 
@@ -274,24 +291,31 @@ export function ReportCenterPage() {
     }
 
     setSubmitting(true);
+    setUploadProgressPct(feedbackMedia ? 0 : null);
     const feedbackId = `fdb_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
     try {
       let attachmentUrl: string | null = null;
+      let attachmentType: 'image' | 'video' | null = null;
       let attachmentName: string | null = null;
 
-      if (feedbackPhoto) {
-        setUploadStatusText('Validating & uploading photo...');
+      if (feedbackMedia) {
+        setUploadStatusText(`Validating & uploading ${feedbackMedia.kind}...`);
         const uploaded = await uploadPrivateEvidenceFile({
-          file: feedbackPhoto.file,
+          file: feedbackMedia.file,
           folderId: feedbackId,
-          allowVideo: false,
-          onProgress: (pct) => setUploadStatusText(`Uploading photo (${pct}%)...`),
+          allowVideo: true,
+          onProgress: (pct) => {
+            setUploadProgressPct(pct);
+            setUploadStatusText(`Uploading ${feedbackMedia.kind} (${pct}%)...`);
+          },
         });
         attachmentUrl = uploaded.url;
+        attachmentType = uploaded.type;
         attachmentName = uploaded.name;
       }
 
+      setUploadProgressPct(null);
       setUploadStatusText('Saving feedback...');
       const { submitWebsiteFeedback } = await import('../lib/reportChatService');
       await submitWebsiteFeedback({
@@ -300,11 +324,12 @@ export function ReportCenterPage() {
         title: feedbackTitle.trim(),
         message: feedbackMessage.trim(),
         attachmentUrl,
+        attachmentType,
         attachmentName,
         userName: currentDisplayName,
       });
 
-      clearFeedbackPhoto();
+      clearFeedbackMedia();
       setFeedbackTitle('');
       setFeedbackMessage('');
       setSubmittedConfirmation({
@@ -317,6 +342,7 @@ export function ReportCenterPage() {
     } finally {
       setSubmitting(false);
       setUploadStatusText(null);
+      setUploadProgressPct(null);
     }
   };
 
@@ -697,6 +723,21 @@ export function ReportCenterPage() {
             </div>
           )}
 
+          {uploadProgressPct !== null && (
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] font-mono-tabular text-zinc-400">
+                <span>{uploadStatusText || 'Uploading evidence...'}</span>
+                <span>{uploadProgressPct}%</span>
+              </div>
+              <div className="w-full h-1.5 rounded-full bg-zinc-200 dark:bg-zinc-800 overflow-hidden">
+                <div
+                  className="h-full bg-[#DC143C] transition-all duration-150"
+                  style={{ width: `${Math.min(100, Math.max(4, uploadProgressPct))}%` }}
+                />
+              </div>
+            </div>
+          )}
+
           <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
             <span className="text-xs text-zinc-500 dark:text-[#A1A1AA]">
               {uploadStatusText || 'Private evidence URLs are never listed publicly.'}
@@ -790,39 +831,71 @@ export function ReportCenterPage() {
               />
             </div>
 
-            <div className="space-y-2.5">
-              <input
-                ref={feedbackPhotoInputRef}
-                type="file"
-                accept="image/jpeg,image/png,image/webp"
-                className="hidden"
-                onChange={(e) => {
-                  handleSelectFeedbackPhoto(e.target.files);
-                  e.target.value = '';
-                }}
-              />
-              <button
-                type="button"
-                disabled={submitting}
-                onClick={() => feedbackPhotoInputRef.current?.click()}
-                className="min-h-[44px] px-4 py-2 rounded-xl bg-white dark:bg-[#212121] border border-zinc-300 dark:border-[#3A3A3A] hover:border-[#DC143C] text-xs font-semibold text-zinc-800 dark:text-zinc-100 inline-flex items-center gap-2 cursor-pointer"
-              >
-                <ImagePlus className="w-4 h-4" style={{ color: accent }} />
-                <span>Optional Photo Attachment (max 4MB)</span>
-              </button>
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center gap-3">
+                <input
+                  ref={feedbackPhotoInputRef}
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  className="hidden"
+                  onChange={(e) => {
+                    handleSelectFeedbackMedia(e.target.files, 'image');
+                    e.target.value = '';
+                  }}
+                />
+                <input
+                  ref={feedbackVideoInputRef}
+                  type="file"
+                  accept="video/mp4,video/webm,video/quicktime"
+                  className="hidden"
+                  onChange={(e) => {
+                    handleSelectFeedbackMedia(e.target.files, 'video');
+                    e.target.value = '';
+                  }}
+                />
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => feedbackPhotoInputRef.current?.click()}
+                  className="min-h-[44px] px-4 py-2 rounded-xl bg-white dark:bg-[#212121] border border-zinc-300 dark:border-[#3A3A3A] hover:border-[#DC143C] text-xs font-semibold text-zinc-800 dark:text-zinc-100 inline-flex items-center gap-2 cursor-pointer"
+                >
+                  <ImagePlus className="w-4 h-4" style={{ color: accent }} />
+                  <span>Attach Photo (max 4MB)</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => feedbackVideoInputRef.current?.click()}
+                  className="min-h-[44px] px-4 py-2 rounded-xl bg-white dark:bg-[#212121] border border-zinc-300 dark:border-[#3A3A3A] hover:border-[#DC143C] text-xs font-semibold text-zinc-800 dark:text-zinc-100 inline-flex items-center gap-2 cursor-pointer"
+                >
+                  <Video className="w-4 h-4" style={{ color: accent }} />
+                  <span>Attach Video (max 15MB)</span>
+                </button>
+              </div>
 
-              {feedbackPhoto && (
-                <div className="max-w-xs relative rounded-xl overflow-hidden border border-zinc-300 dark:border-[#3A3A3A]">
-                  <img
-                    src={feedbackPhoto.previewUrl}
-                    alt={feedbackPhoto.file.name}
-                    className="w-full h-36 object-cover"
-                  />
+              {feedbackMedia && (
+                <div className="max-w-xs relative rounded-xl overflow-hidden border border-zinc-300 dark:border-[#3A3A3A] bg-black">
+                  {feedbackMedia.kind === 'image' ? (
+                    <img
+                      src={feedbackMedia.previewUrl}
+                      alt={feedbackMedia.file.name}
+                      className="w-full h-36 object-cover"
+                    />
+                  ) : (
+                    <video
+                      src={feedbackMedia.previewUrl}
+                      controls
+                      className="w-full h-36 object-cover bg-black"
+                    />
+                  )}
+                  <div className="px-2.5 py-1.5 bg-zinc-900/90 text-[11px] text-white truncate">
+                    {feedbackMedia.file.name}
+                  </div>
                   <button
                     type="button"
                     disabled={submitting}
-                    onClick={clearFeedbackPhoto}
-                    aria-label="Remove feedback photo"
+                    onClick={clearFeedbackMedia}
+                    aria-label="Remove feedback attachment"
                     className="absolute top-2 right-2 min-w-[32px] min-h-[32px] rounded-lg bg-black/75 text-white flex items-center justify-center cursor-pointer"
                   >
                     <X className="w-4 h-4" />
@@ -836,6 +909,21 @@ export function ReportCenterPage() {
             <div className="rounded-xl bg-red-500/10 border border-red-500/30 px-4 py-3 text-xs text-red-400 flex items-start gap-2">
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>{errorMsg}</span>
+            </div>
+          )}
+
+          {uploadProgressPct !== null && (
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] font-mono-tabular text-zinc-400">
+                <span>{uploadStatusText || 'Uploading attachment...'}</span>
+                <span>{uploadProgressPct}%</span>
+              </div>
+              <div className="w-full h-1.5 rounded-full bg-zinc-200 dark:bg-zinc-800 overflow-hidden">
+                <div
+                  className="h-full bg-[#DC143C] transition-all duration-150"
+                  style={{ width: `${Math.min(100, Math.max(4, uploadProgressPct))}%` }}
+                />
+              </div>
             </div>
           )}
 

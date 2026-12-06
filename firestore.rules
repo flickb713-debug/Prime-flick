@@ -137,11 +137,12 @@ service cloud.firestore {
     function isValidUserProfile(data, userUid) {
       return isValidId(userUid)
         && data.keys().hasAll(['uid', 'email', 'staffRole', 'disabled', 'createdAt', 'lastLoginAt', 'updatedAt', 'updatedByUid'])
-        && data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'staffRole', 'customRoleId', 'disabled', 'freeFireProfile', 'createdAt', 'lastLoginAt', 'updatedAt', 'updatedByUid'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'accountBannerUrl', 'staffRole', 'customRoleId', 'disabled', 'freeFireProfile', 'createdAt', 'lastLoginAt', 'updatedAt', 'updatedByUid'])
         && data.uid == userUid
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 128
         && (!('displayName' in data) || data.displayName == null || (data.displayName is string && data.displayName.size() <= 128))
         && (!('photoURL' in data) || data.photoURL == null || isSafeMediaUrl(data.photoURL))
+        && (!('accountBannerUrl' in data) || data.accountBannerUrl == null || isSafeMediaUrl(data.accountBannerUrl))
         && data.staffRole in ['owner', 'admin', 'moderator', 'staff', 'member']
         && (!('customRoleId' in data) || data.customRoleId == null || (isValidId(data.customRoleId) && data.customRoleId.size() <= 64))
         && data.disabled is bool
@@ -323,7 +324,7 @@ service cloud.firestore {
     function isValidWebsiteFeedbackPayload(data, feedbackId) {
       return isValidId(feedbackId)
         && data.keys().hasAll(['id', 'userUid', 'userName', 'category', 'title', 'message', 'status', 'createdAt', 'updatedAt', 'updatedByUid'])
-        && data.keys().hasOnly(['id', 'userUid', 'userEmail', 'userName', 'category', 'title', 'message', 'attachmentUrl', 'attachmentName', 'status', 'assignedToUid', 'assignedToName', 'adminNotes', 'adminReply', 'repliedAt', 'repliedByUid', 'aiSummary', 'createdAt', 'updatedAt', 'updatedByUid'])
+        && data.keys().hasOnly(['id', 'userUid', 'userEmail', 'userName', 'category', 'title', 'message', 'attachmentUrl', 'attachmentType', 'attachmentName', 'status', 'assignedToUid', 'assignedToName', 'adminNotes', 'adminReply', 'repliedAt', 'repliedByUid', 'aiSummary', 'createdAt', 'updatedAt', 'updatedByUid'])
         && data.id == feedbackId
         && data.userUid is string && data.userUid.size() >= 1 && data.userUid.size() <= 128
         && data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 64
@@ -332,6 +333,7 @@ service cloud.firestore {
         && data.title is string && data.title.size() >= 3 && data.title.size() <= 150
         && data.message is string && data.message.size() >= 5 && data.message.size() <= 3000
         && (!('attachmentUrl' in data) || data.attachmentUrl == null || isSafeHttpsUrl(data.attachmentUrl))
+        && (!('attachmentType' in data) || data.attachmentType == null || data.attachmentType in ['image', 'video'])
         && (!('attachmentName' in data) || data.attachmentName == null || (data.attachmentName is string && data.attachmentName.size() <= 160))
         && data.status in ['pending', 'under_review', 'more_info_requested', 'resolved', 'rejected']
         && (!('assignedToUid' in data) || data.assignedToUid == null || (data.assignedToUid is string && data.assignedToUid.size() <= 128))
@@ -543,6 +545,16 @@ service cloud.firestore {
         && (
           hasPermission('managePlayers')
           || (hasPermission('manageLeaderboard') && incoming().diff(existing()).affectedKeys().hasOnly(['totalGlory', 'updatedAt', 'updatedByUid']))
+          || (isVerifiedUser()
+              && existing().userUid == request.auth.uid
+              && existing().verified == true
+              && existing().status == 'active'
+              && incoming().ign == existing().ign
+              && incoming().role == existing().role
+              && incoming().status == existing().status
+              && incoming().verified == existing().verified
+              && incoming().userUid == existing().userUid
+              && incoming().diff(existing()).affectedKeys().hasOnly(['avatarUrl', 'avatarCropMeta', 'bannerUrl', 'updatedAt', 'updatedByUid']))
         );
       allow delete: if hasPermission('managePlayers') || hasPermission('manageLeaderboard');
     }
@@ -607,8 +619,23 @@ service cloud.firestore {
               && incoming().staffRole == existing().staffRole
               && ((!('customRoleId' in incoming()) && !('customRoleId' in existing())) || incoming().customRoleId == existing().customRoleId)
               && incoming().disabled == existing().disabled
-              && (!('freeFireProfile' in incoming()) || incoming().freeFireProfile == null || incoming().freeFireProfile.verificationStatus == 'pending_verification')
-              && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'photoURL', 'freeFireProfile', 'lastLoginAt', 'updatedAt', 'updatedByUid']))
+              && (
+                (
+                  (!('freeFireProfile' in existing()) || existing().freeFireProfile == null || existing().freeFireProfile.verificationStatus != 'verified')
+                  && (!('freeFireProfile' in incoming()) || incoming().freeFireProfile == null || incoming().freeFireProfile.verificationStatus == 'pending_verification')
+                ) || (
+                  ('freeFireProfile' in existing())
+                  && existing().freeFireProfile != null
+                  && existing().freeFireProfile.verificationStatus == 'verified'
+                  && ('freeFireProfile' in incoming())
+                  && incoming().freeFireProfile != null
+                  && incoming().freeFireProfile.verificationStatus == 'verified'
+                  && incoming().freeFireProfile.uid == existing().freeFireProfile.uid
+                  && incoming().freeFireProfile.ign == existing().freeFireProfile.ign
+                  && (!('level' in existing().freeFireProfile) || incoming().freeFireProfile.level == existing().freeFireProfile.level)
+                )
+              )
+              && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'photoURL', 'accountBannerUrl', 'freeFireProfile', 'lastLoginAt', 'updatedAt', 'updatedByUid']))
         );
       allow delete: if isOwner() && isValidId(userUid) && userUid != request.auth.uid;
     }

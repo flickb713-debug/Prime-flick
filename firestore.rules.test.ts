@@ -190,5 +190,56 @@ export const DIRTY_DOZEN_PAYLOADS: SecurityTestPayload[] = [
     expectedResult: 'PERMISSION_DENIED',
     enforcedBy: "existing().recipientUid == request.auth.uid || hasPermission('moderateChat')",
   },
+  {
+    id: 17,
+    name: 'Verified member attempting to tamper with IGN, role, or totalGlory via Account profile media update',
+    collection: 'guild_members',
+    docId: '18975818095',
+    auth: { uid: 'verifiedUser1', email: 'member1@example.com', email_verified: true },
+    operation: 'update',
+    payload: {
+      avatarUrl: 'https://firebasestorage.googleapis.com/v0/b/prime-flick-47b80.firebasestorage.app/o/avatars%2FverifiedUser1%2Flogo.png',
+      ign: 'HackedIGN',
+      role: 'Leader',
+      totalGlory: 999999,
+    },
+    expectedResult: 'PERMISSION_DENIED',
+    enforcedBy: "Self-update branch locks ign, role, status, verified, and affectedKeys(['avatarUrl', 'avatarCropMeta', 'bannerUrl', 'updatedAt', 'updatedByUid'])",
+  },
+  {
+    id: 18,
+    name: 'Verified user attempting to overwrite locked Free Fire UID/IGN on /users during avatar/banner edit',
+    collection: 'users',
+    docId: 'verifiedUser1',
+    auth: { uid: 'verifiedUser1', email: 'member1@example.com', email_verified: true },
+    operation: 'update',
+    payload: {
+      photoURL: 'https://firebasestorage.googleapis.com/v0/b/prime-flick-47b80.firebasestorage.app/o/avatars%2FverifiedUser1%2Flogo.png',
+      freeFireProfile: {
+        uid: '9999999999',
+        ign: 'FakeVerifiedName',
+        verificationStatus: 'verified',
+      },
+    },
+    expectedResult: 'PERMISSION_DENIED',
+    enforcedBy: 'Verified freeFireProfile uid/ign immutability guard on /users/{userUid} update',
+  },
+  {
+    id: 19,
+    name: 'User submitting feedback with invalid attachmentType or javascript: attachmentUrl',
+    collection: 'website_feedback',
+    docId: 'fb_999',
+    auth: { uid: 'verifiedUser1', email: 'member1@example.com', email_verified: true },
+    operation: 'create',
+    payload: {
+      id: 'fb_999',
+      userUid: 'verifiedUser1',
+      attachmentUrl: 'javascript:alert(1)',
+      attachmentType: 'executable',
+    },
+    expectedResult: 'PERMISSION_DENIED',
+    enforcedBy: "isSafeHttpsUrl(attachmentUrl) and attachmentType in ['image', 'video']",
+  },
 ];
+
 

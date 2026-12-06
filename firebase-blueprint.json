@@ -225,6 +225,7 @@
         "email": { "type": "string", "maxLength": 128 },
         "displayName": { "type": "string", "maxLength": 128 },
         "photoURL": { "type": "string", "maxLength": 500 },
+        "accountBannerUrl": { "type": "string", "maxLength": 500000 },
         "staffRole": {
           "type": "string",
           "enum": ["owner", "admin", "moderator", "staff", "member"]
@@ -394,6 +395,7 @@
         "title": { "type": "string", "maxLength": 150 },
         "message": { "type": "string", "maxLength": 3000 },
         "attachmentUrl": { "type": "string", "maxLength": 2000 },
+        "attachmentType": { "type": "string", "enum": ["image", "video"] },
         "attachmentName": { "type": "string", "maxLength": 160 },
         "status": {
           "type": "string",

@@ -15,7 +15,7 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
-import { getDownloadURL, ref as storageRef, uploadString } from 'firebase/storage';
+import { getDownloadURL, ref as storageRef, uploadBytesResumable } from 'firebase/storage';
 import {
   app,
   auth,
@@ -487,6 +487,9 @@ export function subscribeMyUserProfile(
         staffRole: (d.staffRole as StaffRole) || 'member',
         customRoleId: typeof d.customRoleId === 'string' ? d.customRoleId : null,
         disabled: Boolean(d.disabled),
+        accountBannerUrl: sanitizeSafeUrl(
+          typeof d.accountBannerUrl === 'string' ? d.accountBannerUrl : null
+        ),
         freeFireProfile: mapUserFreeFireProfile(d.freeFireProfile),
         createdAt: d.createdAt,
         lastLoginAt: d.lastLoginAt,
@@ -572,6 +575,9 @@ export function subscribeAllUsers(
           staffRole: (d.staffRole as StaffRole) || 'member',
           customRoleId: typeof d.customRoleId === 'string' ? d.customRoleId : null,
           disabled: Boolean(d.disabled),
+          accountBannerUrl: sanitizeSafeUrl(
+            typeof d.accountBannerUrl === 'string' ? d.accountBannerUrl : null
+          ),
           freeFireProfile: mapUserFreeFireProfile(d.freeFireProfile),
           createdAt: d.createdAt,
           lastLoginAt: d.lastLoginAt,
@@ -810,21 +816,102 @@ export interface UploadImageAssetOutcome {
 }
 
 const MAX_COMPACT_FIRESTORE_IMAGE_CHARS = 245000;
+const ALLOWED_PROFILE_IMAGE_MIMES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
+]);
+const MAX_PROFILE_IMAGE_BYTES = 5 * 1024 * 1024;
+
+function dataUrlToUploadBlob(dataUrl: string): { blob: Blob; ext: string; contentType: string } {
+  const match = dataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=]+)$/);
+  if (!match) {
+    throw new Error('Invalid image data format. Please choose a valid JPG, PNG, or WEBP file.');
+  }
+  const rawMime = match[1].toLowerCase();
+  const contentType = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
+  const ext = contentType === 'image/png' ? 'png' : contentType === 'image/webp' ? 'webp' : 'jpg';
+  const binaryStr = atob(match[2]);
+  const len = binaryStr.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i += 1) {
+    bytes[i] = binaryStr.charCodeAt(i);
+  }
+  return {
+    blob: new Blob([bytes], { type: contentType }),
+    ext,
+    contentType,
+  };
+}
+
+function uploadBlobResumableWithTimeout(params: {
+  objectPath: string;
+  blob: Blob;
+  contentType: string;
+  timeoutMs: number;
+  bucketName: string;
+  onProgress?: (pct: number) => void;
+}): Promise<string> {
+  const fileRef = storageRef(storage, params.objectPath);
+
+  return new Promise<string>((resolve, reject) => {
+    const task = uploadBytesResumable(fileRef, params.blob, {
+      contentType: params.contentType,
+    });
+    const timer = setTimeout(() => {
+      try {
+        task.cancel();
+      } catch {
+        // ignore cancel failure
+      }
+      reject(
+        new Error(
+          `Firebase Storage upload timed out after ${Math.round(params.timeoutMs / 1000)}s on bucket "${params.bucketName}".`
+        )
+      );
+    }, params.timeoutMs);
+
+    task.on(
+      'state_changed',
+      (snap) => {
+        if (params.onProgress && snap.totalBytes > 0) {
+          params.onProgress(Math.round((snap.bytesTransferred / snap.totalBytes) * 100));
+        }
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+      async () => {
+        try {
+          const downloadUrl = await getDownloadURL(task.snapshot.ref);
+          clearTimeout(timer);
+          resolve(downloadUrl);
+        } catch (err) {
+          clearTimeout(timer);
+          reject(err);
+        }
+      }
+    );
+  });
+}
 
 export async function uploadImageAssetDetailed(
   dataUrl: string,
   folder: 'avatars' | 'site-assets' | 'verification-screenshots' | 'banners',
   fileKey: string,
-  options?: { requireStorage?: boolean; timeoutMs?: number }
+  options?: { requireStorage?: boolean; timeoutMs?: number; onProgress?: (pct: number) => void }
 ): Promise<UploadImageAssetOutcome> {
   const user = auth.currentUser;
   const safeFallback = sanitizeSafeUrl(dataUrl);
   const requireStorage = Boolean(options?.requireStorage);
-  const timeoutMs = options?.timeoutMs ?? 12000;
+  const timeoutMs = options?.timeoutMs ?? 20000;
   const bucketName = firebaseConfig.storageBucket;
 
   // Already a permanent remote HTTPS URL — no re-upload required
   if (safeFallback && safeFallback.startsWith('https://')) {
+    options?.onProgress?.(100);
     return { url: safeFallback, storageSynced: true, storageWarning: null };
   }
 
@@ -844,7 +931,7 @@ export async function uploadImageAssetDetailed(
     throw new Error(reason);
   };
 
-  if (!user) {
+  if (!user || !user.emailVerified) {
     return returnCompactFallbackOrThrow(
       'Verified Google Sign-In is required to upload images to Firebase Storage.'
     );
@@ -858,28 +945,25 @@ export async function uploadImageAssetDetailed(
   let bucketHealth: Awaited<ReturnType<typeof checkStorageBucketAvailability>> | null = null;
   try {
     bucketHealth = await checkStorageBucketAvailability(bucketName);
-    if (!bucketHealth.available && bucketHealth.statusCode === 404) {
+    if (!bucketHealth.available && bucketHealth.status === 'not_activated') {
       return returnCompactFallbackOrThrow(
         bucketHealth.reason ||
-          `Firebase Storage bucket "${bucketName}" is not provisioned in Firebase Console.`
+          `Firebase Storage bucket "${bucketName}" is not provisioned in Firebase Console (HTTP 404).`
       );
     }
 
     const cleanName = fileKey.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
-    const isPng = dataUrl.startsWith('data:image/png;');
-    const isWebp = dataUrl.startsWith('data:image/webp;');
-    const ext = isPng ? 'png' : isWebp ? 'webp' : 'jpg';
-    const contentType = isPng ? 'image/png' : isWebp ? 'image/webp' : 'image/jpeg';
-    const ref = storageRef(storage, `${folder}/${user.uid}/${cleanName}_${Date.now()}.${ext}`);
+    const { blob, ext, contentType } = dataUrlToUploadBlob(dataUrl);
+    const objectPath = `${folder}/${user.uid}/${cleanName}_${Date.now()}.${ext}`;
 
-    const url = await withTimeout(
-      (async () => {
-        await uploadString(ref, dataUrl, 'data_url', { contentType });
-        return await getDownloadURL(ref);
-      })(),
+    const url = await uploadBlobResumableWithTimeout({
+      objectPath,
+      blob,
+      contentType,
       timeoutMs,
-      `Firebase Storage upload timed out after ${Math.round(timeoutMs / 1000)}s on bucket "${bucketName}".`
-    );
+      bucketName,
+      onProgress: options?.onProgress,
+    });
     const safeRemoteUrl = sanitizeSafeUrl(url);
     if (!safeRemoteUrl || !safeRemoteUrl.startsWith('https://')) {
       throw new Error('Firebase Storage returned an invalid download URL.');
@@ -895,10 +979,196 @@ export async function uploadImageAsset(
   dataUrl: string,
   folder: 'avatars' | 'site-assets' | 'verification-screenshots' | 'banners',
   fileKey: string,
-  options?: { requireStorage?: boolean; timeoutMs?: number }
+  options?: { requireStorage?: boolean; timeoutMs?: number; onProgress?: (pct: number) => void }
 ): Promise<string | null> {
   const outcome = await uploadImageAssetDetailed(dataUrl, folder, fileKey, options);
   return outcome.url;
+}
+
+export async function uploadProfileMediaFile(params: {
+  file: File;
+  folder: 'avatars' | 'banners';
+  fileKey: string;
+  onProgress?: (pct: number) => void;
+}): Promise<string> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    throw new Error('Sign in with your verified Google account to upload profile media.');
+  }
+  if (!storage) {
+    throw new Error('Firebase Storage is not initialized in this browser session.');
+  }
+
+  const rawMime = (params.file.type || '').toLowerCase();
+  const normalizedMime = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
+  if (!ALLOWED_PROFILE_IMAGE_MIMES.has(normalizedMime)) {
+    throw new Error('Only JPG, PNG, or WEBP images are supported for Profile Logo and Banner.');
+  }
+  if (params.file.size <= 0 || params.file.size > MAX_PROFILE_IMAGE_BYTES) {
+    throw new Error(
+      `Image file size must be between 1 byte and ${Math.round(MAX_PROFILE_IMAGE_BYTES / (1024 * 1024))} MB.`
+    );
+  }
+
+  const bucketName = firebaseConfig.storageBucket;
+  const bucketHealth = await checkStorageBucketAvailability(bucketName, true);
+  if (!bucketHealth.available && bucketHealth.status === 'not_activated') {
+    throw new Error(
+      bucketHealth.reason ||
+        `Firebase Storage bucket "${bucketName}" is not activated in Firebase Console (HTTP 404).`
+    );
+  }
+  if (bucketHealth.status === 'permission_error') {
+    throw new Error(
+      bucketHealth.reason ||
+        `Firebase Storage permission denied on "${bucketName}". Verify Google Sign-In and storage.rules.`
+    );
+  }
+
+  const ext =
+    normalizedMime === 'image/png' ? 'png' : normalizedMime === 'image/webp' ? 'webp' : 'jpg';
+  const cleanKey = params.fileKey.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48);
+  const objectPath = `${params.folder}/${user.uid}/${cleanKey}_${Date.now()}.${ext}`;
+
+  try {
+    const url = await uploadBlobResumableWithTimeout({
+      objectPath,
+      blob: params.file,
+      contentType: normalizedMime,
+      timeoutMs: 30000,
+      bucketName,
+      onProgress: params.onProgress,
+    });
+    const safeRemoteUrl = sanitizeSafeUrl(url);
+    if (!safeRemoteUrl || !safeRemoteUrl.startsWith('https://')) {
+      throw new Error('Firebase Storage did not return a valid HTTPS URL.');
+    }
+    return safeRemoteUrl;
+  } catch (err) {
+    throw new Error(diagnoseFirebaseStorageError(err, bucketName, bucketHealth));
+  }
+}
+
+export async function updateAccountProfileMedia(params: {
+  logoFile?: File | null;
+  bannerFile?: File | null;
+  onLogoProgress?: (pct: number) => void;
+  onBannerProgress?: (pct: number) => void;
+  onStatus?: (message: string) => void;
+}): Promise<{ avatarUrl: string | null; bannerUrl: string | null }> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    throw new Error('Please sign in with your verified Google account to update your profile.');
+  }
+  if (!params.logoFile && !params.bannerFile) {
+    throw new Error('Select a new Profile Logo or Profile Banner image first.');
+  }
+
+  const userRef = doc(db, 'users', user.uid);
+  const userSnap = await getDoc(userRef);
+  const userData = userSnap.exists() ? userSnap.data() : null;
+  const existingFf = mapUserFreeFireProfile(userData?.freeFireProfile);
+
+  let nextAvatarUrl: string | null = existingFf?.avatarUrl ?? sanitizeSafeUrl(userData?.photoURL ?? null);
+  let nextBannerUrl: string | null =
+    existingFf?.bannerUrl ?? sanitizeSafeUrl(userData?.accountBannerUrl ?? null);
+
+  if (params.logoFile) {
+    params.onStatus?.('Uploading Profile Logo to Firebase Storage...');
+    nextAvatarUrl = await uploadProfileMediaFile({
+      file: params.logoFile,
+      folder: 'avatars',
+      fileKey: existingFf?.uid ? `logo_${existingFf.uid}` : 'account_logo',
+      onProgress: params.onLogoProgress,
+    });
+  }
+
+  if (params.bannerFile) {
+    params.onStatus?.('Uploading Profile Banner to Firebase Storage...');
+    nextBannerUrl = await uploadProfileMediaFile({
+      file: params.bannerFile,
+      folder: 'banners',
+      fileKey: existingFf?.uid ? `banner_${existingFf.uid}` : 'account_banner',
+      onProgress: params.onBannerProgress,
+    });
+  }
+
+  params.onStatus?.('Saving Profile URLs to Firebase Firestore...');
+
+  const userPatch: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+    updatedByUid: user.uid,
+  };
+  if (params.logoFile && nextAvatarUrl) {
+    userPatch.photoURL = nextAvatarUrl;
+  }
+  if (params.bannerFile && nextBannerUrl) {
+    userPatch.accountBannerUrl = nextBannerUrl;
+  }
+
+  if (existingFf) {
+    userPatch.freeFireProfile = {
+      ...existingFf,
+      avatarUrl: params.logoFile ? nextAvatarUrl : existingFf.avatarUrl,
+      bannerUrl: params.bannerFile ? nextBannerUrl : existingFf.bannerUrl,
+    };
+  }
+
+  if (userSnap.exists()) {
+    await safeUpdateDoc(userRef, userPatch);
+  } else {
+    const ownerFlag = isUserOwner(user);
+    await safeSetDoc(userRef, {
+      uid: user.uid,
+      email: (user.email || 'user@primeflick.local').trim().slice(0, 128),
+      displayName: user.displayName ? user.displayName.trim().slice(0, 128) : null,
+      photoURL: nextAvatarUrl,
+      accountBannerUrl: nextBannerUrl,
+      staffRole: ownerFlag ? 'owner' : 'member',
+      customRoleId: null,
+      disabled: false,
+      createdAt: serverTimestamp(),
+      lastLoginAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+      updatedByUid: user.uid,
+    });
+  }
+
+  // Sync updated Logo/Banner onto any verified guild_members doc owned by this Firebase user
+  const myMembersSnap = await getDocs(
+    query(collection(db, 'guild_members'), where('userUid', '==', user.uid), limit(5))
+  );
+  for (const memberDoc of myMembersSnap.docs) {
+    const memberPatch: Record<string, unknown> = {
+      updatedAt: serverTimestamp(),
+      updatedByUid: user.uid,
+    };
+    if (params.logoFile) memberPatch.avatarUrl = nextAvatarUrl;
+    if (params.bannerFile) memberPatch.bannerUrl = nextBannerUrl;
+    await safeUpdateDoc(doc(db, 'guild_members', memberDoc.id), memberPatch);
+  }
+
+  // Sync onto any active pending/under_review verification request owned by this Firebase user
+  const myReqSnap = await getDocs(
+    query(collection(db, 'guild_member_requests'), where('userUid', '==', user.uid), limit(10))
+  );
+  for (const reqDoc of myReqSnap.docs) {
+    const st = normalizeApplicationStatus(reqDoc.data().status);
+    if (st === 'pending' || st === 'under_review') {
+      const reqPatch: Record<string, unknown> = {
+        updatedAt: serverTimestamp(),
+        updatedByUid: user.uid,
+      };
+      if (params.logoFile) reqPatch.avatarUrl = nextAvatarUrl;
+      if (params.bannerFile) reqPatch.bannerUrl = nextBannerUrl;
+      await safeUpdateDoc(doc(db, 'guild_member_requests', reqDoc.id), reqPatch);
+    }
+  }
+
+  return {
+    avatarUrl: nextAvatarUrl,
+    bannerUrl: nextBannerUrl,
+  };
 }
 
 // --- Player Verification Request (Firebase Storage + Firestore Pending Queue) ---
@@ -3038,31 +3308,36 @@ export async function runDashboardHealthChecksOwner(): Promise<HealthProbeItem[]
     });
   }
 
-  // 4. Firebase Storage Status
+  // 4. Firebase Storage Status (Strict honest live check — never fakes active status)
   if (user) {
-    let bucketHealth: Awaited<ReturnType<typeof checkStorageBucketAvailability>> | null = null;
     try {
-      bucketHealth = await checkStorageBucketAvailability(firebaseConfig.storageBucket, true);
-      if (!bucketHealth.available && bucketHealth.statusCode === 404) {
-        results.push({
-          id: 'firebase_storage',
-          label: 'Firebase Storage Status',
-          status: 'warning',
-          detail: `${bucketHealth.reason} (Compact inline Firestore image storage active)`,
-          checkedAt,
-        });
-      } else {
-        const probeRef = storageRef(storage, `avatars/${user.uid}/health_probe.txt`);
-        await withTimeout(
-          uploadString(probeRef, `ok:${Date.now()}`, 'raw'),
-          3000,
-          'Storage bucket unreachable or CORS/rules blocked within 3s'
-        );
+      const bucketHealth = await checkStorageBucketAvailability(firebaseConfig.storageBucket, true);
+      if (bucketHealth.status === 'connected') {
         results.push({
           id: 'firebase_storage',
           label: 'Firebase Storage Status',
           status: 'healthy',
-          detail: `Bucket ${firebaseConfig.storageBucket} upload verified`,
+          detail: `Connected — bucket ${firebaseConfig.storageBucket} verified`,
+          checkedAt,
+        });
+      } else if (bucketHealth.status === 'not_activated') {
+        results.push({
+          id: 'firebase_storage',
+          label: 'Firebase Storage Status',
+          status: 'error',
+          detail:
+            bucketHealth.reason ||
+            `Bucket ${firebaseConfig.storageBucket} is NOT ACTIVATED (HTTP 404). Enable Storage in Firebase Console -> Build -> Storage -> Get Started.`,
+          checkedAt,
+        });
+      } else {
+        results.push({
+          id: 'firebase_storage',
+          label: 'Firebase Storage Status',
+          status: 'warning',
+          detail:
+            bucketHealth.reason ||
+            `Bucket ${firebaseConfig.storageBucket} returned ${bucketHealth.status}`,
           checkedAt,
         });
       }
@@ -3070,8 +3345,8 @@ export async function runDashboardHealthChecksOwner(): Promise<HealthProbeItem[]
       results.push({
         id: 'firebase_storage',
         label: 'Firebase Storage Status',
-        status: 'warning',
-        detail: `${diagnoseFirebaseStorageError(err, firebaseConfig.storageBucket, bucketHealth)} (Compact inline Firestore image storage active)`,
+        status: 'error',
+        detail: diagnoseFirebaseStorageError(err, firebaseConfig.storageBucket, null),
         checkedAt,
       });
     }

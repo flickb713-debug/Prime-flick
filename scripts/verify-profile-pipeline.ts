@@ -315,6 +315,8 @@ async function runTests() {
     {
       checkedAt: Date.now(),
       available: false,
+      status: 'not_activated',
+      bucket: 'prime-flick-47b80.firebasestorage.app',
       statusCode: 404,
       reason: 'Firebase Storage bucket "prime-flick-47b80.firebasestorage.app" is not provisioned (HTTP 404).',
     }
@@ -323,7 +325,15 @@ async function runTests() {
 
   const diagUnauth = diagnoseFirebaseStorageError(
     { code: 'storage/unauthorized', message: 'Unauthorized' },
-    'prime-flick-47b80.firebasestorage.app'
+    'prime-flick-47b80.firebasestorage.app',
+    {
+      checkedAt: Date.now(),
+      available: false,
+      status: 'permission_error',
+      bucket: 'prime-flick-47b80.firebasestorage.app',
+      statusCode: 403,
+      reason: 'Storage permission denied by rules.',
+    }
   );
   assert.ok(diagUnauth.includes('Permission denied') || diagUnauth.includes('rules'));
 
