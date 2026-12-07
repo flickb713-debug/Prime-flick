@@ -1,7 +1,6 @@
 import { initializeApp, type FirebaseApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider, type Auth } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore, type Firestore } from 'firebase/firestore';
-import { getStorage, type FirebaseStorage } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 export enum OperationType {
@@ -33,7 +32,6 @@ export interface FirestoreErrorInfo {
 let app = null as unknown as FirebaseApp;
 let db = null as unknown as Firestore;
 let auth = null as unknown as Auth;
-let storage = null as unknown as FirebaseStorage;
 let googleProvider = null as unknown as GoogleAuthProvider;
 export let firebaseInitError: string | null = null;
 
@@ -44,18 +42,6 @@ try {
   app = initializeApp(firebaseConfig);
   db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
   auth = getAuth(app);
-  try {
-    const bucketUrl = firebaseConfig.storageBucket?.trim()
-      ? firebaseConfig.storageBucket.trim().startsWith('gs://')
-        ? firebaseConfig.storageBucket.trim()
-        : `gs://${firebaseConfig.storageBucket.trim()}`
-      : undefined;
-    storage = bucketUrl ? getStorage(app, bucketUrl) : getStorage(app);
-    storage.maxUploadRetryTime = 15000;
-    storage.maxOperationRetryTime = 15000;
-  } catch (storageErr) {
-    console.warn('Firebase Storage initialization notice:', storageErr);
-  }
   googleProvider = new GoogleAuthProvider();
   googleProvider.setCustomParameters({ prompt: 'select_account' });
 } catch (error) {
@@ -65,7 +51,7 @@ try {
     'Unable to initialize guild services in this browser session. Please reload or try another browser.';
 }
 
-export { app, auth, db, storage, firebaseConfig, googleProvider };
+export { app, auth, db, firebaseConfig, googleProvider };
 
 export function handleFirestoreError(
   error: unknown,

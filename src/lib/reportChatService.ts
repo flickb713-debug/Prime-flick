@@ -11,9 +11,8 @@ import {
   writeBatch,
   type Unsubscribe,
 } from 'firebase/firestore';
-import { getDownloadURL, ref as storageRef, uploadBytesResumable } from 'firebase/storage';
-import { auth, db, firebaseConfig, handleFirestoreError, OperationType, storage } from './firebase';
-import { checkStorageBucketAvailability, diagnoseFirebaseStorageError } from './storageUtils';
+import { auth, db, handleFirestoreError, OperationType } from './firebase';
+import { diagnoseStorageError, uploadMediaToActiveStorage } from './storageUtils';
 import { cleanBatchUpdate, safeSetDoc, safeUpdateDoc } from './firestoreUtils';
 import { buildApiUrl, ensureBackendAvailable, parseApiJsonResponse } from './apiConfig';
 import type {
@@ -108,9 +107,63 @@ export async function validateFileOnBackend(params: {
   };
 }
 
+const CLIENT_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const CLIENT_VIDEO_MIMES = new Set(['video/mp4', 'video/webm', 'video/quicktime']);
+const CLIENT_MAX_IMAGE_BYTES = 4 * 1024 * 1024;
+const CLIENT_MAX_VIDEO_BYTES = 15 * 1024 * 1024;
+
+function normalizeClientAttachmentMeta(
+  file: File,
+  allowVideo: boolean
+): { kind: 'image' | 'video'; normalizedMime: string; safeFileName: string; byteSize: number } {
+  const safeFileName = (file.name || 'attachment').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80);
+  const lowerName = safeFileName.toLowerCase();
+  let mime = (file.type || '').trim().toLowerCase();
+  if (mime === 'image/jpg') mime = 'image/jpeg';
+
+  if (!mime) {
+    if (lowerName.endsWith('.jpg') || lowerName.endsWith('.jpeg')) mime = 'image/jpeg';
+    else if (lowerName.endsWith('.png')) mime = 'image/png';
+    else if (lowerName.endsWith('.webp')) mime = 'image/webp';
+    else if (lowerName.endsWith('.mp4')) mime = 'video/mp4';
+    else if (lowerName.endsWith('.webm')) mime = 'video/webm';
+    else if (lowerName.endsWith('.mov')) mime = 'video/quicktime';
+  }
+
+  if (CLIENT_IMAGE_MIMES.has(mime)) {
+    if (file.size <= 0 || file.size > CLIENT_MAX_IMAGE_BYTES) {
+      throw new Error('Image attachment size must be 4 MB or smaller.');
+    }
+    return {
+      kind: 'image',
+      normalizedMime: mime,
+      safeFileName,
+      byteSize: file.size,
+    };
+  }
+
+  if (CLIENT_VIDEO_MIMES.has(mime)) {
+    if (!allowVideo) {
+      throw new Error('Only JPG, PNG, or WEBP photos are permitted here.');
+    }
+    if (file.size <= 0 || file.size > CLIENT_MAX_VIDEO_BYTES) {
+      throw new Error('Video attachment size must be 15 MB or smaller.');
+    }
+    return {
+      kind: 'video',
+      normalizedMime: mime,
+      safeFileName,
+      byteSize: file.size,
+    };
+  }
+
+  throw new Error('Unsupported attachment format. Use JPG, PNG, WEBP, MP4, WEBM, or MOV.');
+}
+
 export async function uploadPrivateEvidenceFile(params: {
   file: File;
   folderId: string;
+  folder?: 'report-evidence' | 'feedback-media';
   allowVideo: boolean;
   onProgress?: (pct: number) => void;
   signal?: AbortSignal;
@@ -119,120 +172,35 @@ export async function uploadPrivateEvidenceFile(params: {
   if (!user || !user.emailVerified) {
     throw new Error('Sign in with a verified Google account to upload evidence.');
   }
-  if (!storage) {
-    throw new Error('Firebase Storage is not initialized in this browser session.');
-  }
   if (params.signal?.aborted) {
     throw new Error('Upload cancelled by user.');
   }
 
-  const validated = await validateFileOnBackend({
-    file: params.file,
-    endpoint: '/api/reports/validate-attachment',
-    allowVideo: params.allowVideo,
-  });
+  const meta = normalizeClientAttachmentMeta(params.file, params.allowVideo);
+  const targetFolder = params.folder || 'report-evidence';
 
-  const bucketHealth = await checkStorageBucketAvailability(firebaseConfig.storageBucket, true);
-  if (!bucketHealth.available && bucketHealth.status === 'not_activated') {
-    throw new Error(
-      bucketHealth.reason ||
-        `Firebase Storage bucket "${firebaseConfig.storageBucket}" is not provisioned in Firebase Console (HTTP 404).`
-    );
-  }
-  if (bucketHealth.status === 'permission_error') {
-    throw new Error(
-      bucketHealth.reason ||
-        `Firebase Storage permission denied on bucket "${firebaseConfig.storageBucket}".`
-    );
-  }
-
-  const objectPath = `report-evidence/${user.uid}/${params.folderId}/${Date.now()}_${validated.safeFileName}`;
-  const fileRef = storageRef(storage, objectPath);
-
-  const url = await new Promise<string>((resolve, reject) => {
-    const task = uploadBytesResumable(fileRef, params.file, {
-      contentType: validated.normalizedMime,
+  try {
+    const uploaded = await uploadMediaToActiveStorage({
+      file: params.file,
+      fileName: meta.safeFileName,
+      mimeType: meta.normalizedMime,
+      folder: targetFolder,
+      contextId: params.folderId,
+      onProgress: params.onProgress,
+      signal: params.signal,
+      timeoutMs: 45000,
     });
-    let settled = false;
 
-    const cleanup = () => {
-      clearTimeout(timer);
-      if (params.signal) {
-        params.signal.removeEventListener('abort', handleAbort);
-      }
+    return {
+      type: uploaded.kind,
+      url: uploaded.url,
+      name: uploaded.safeFileName,
+      sizeBytes: uploaded.byteSize,
+      mimeType: uploaded.mimeType,
     };
-
-    const handleAbort = () => {
-      if (settled) return;
-      settled = true;
-      try {
-        task.cancel();
-      } catch {
-        // ignore cancel error
-      }
-      cleanup();
-      reject(new Error('Upload cancelled by user.'));
-    };
-
-    if (params.signal) {
-      params.signal.addEventListener('abort', handleAbort, { once: true });
-    }
-
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      try {
-        task.cancel();
-      } catch {
-        // ignore cancel error
-      }
-      cleanup();
-      reject(
-        new Error(
-          `Upload timed out after 45s on Firebase Storage bucket "${firebaseConfig.storageBucket}". Check your network connection and retry.`
-        )
-      );
-    }, 45000);
-
-    task.on(
-      'state_changed',
-      (snap) => {
-        if (params.onProgress && snap.totalBytes > 0) {
-          params.onProgress(Math.round((snap.bytesTransferred / snap.totalBytes) * 100));
-        }
-      },
-      (err) => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        reject(new Error(diagnoseFirebaseStorageError(err, firebaseConfig.storageBucket, bucketHealth)));
-      },
-      async () => {
-        try {
-          const downloadUrl = await getDownloadURL(task.snapshot.ref);
-          if (settled) return;
-          settled = true;
-          cleanup();
-          resolve(downloadUrl);
-        } catch (err) {
-          if (settled) return;
-          settled = true;
-          cleanup();
-          reject(
-            new Error(diagnoseFirebaseStorageError(err, firebaseConfig.storageBucket, bucketHealth))
-          );
-        }
-      }
-    );
-  });
-
-  return {
-    type: validated.kind,
-    url,
-    name: validated.safeFileName,
-    sizeBytes: validated.byteSize,
-    mimeType: validated.normalizedMime,
-  };
+  } catch (err) {
+    throw new Error(diagnoseStorageError(err));
+  }
 }
 
 export async function uploadChatMediaFile(params: {
@@ -245,118 +213,32 @@ export async function uploadChatMediaFile(params: {
   if (!user || !user.emailVerified) {
     throw new Error('Sign in with a verified Google account to share media.');
   }
-  if (!storage) {
-    throw new Error('Firebase Storage is not initialized in this browser session.');
-  }
   if (params.signal?.aborted) {
     throw new Error('Upload cancelled by user.');
   }
 
-  const validated = await validateFileOnBackend({
-    file: params.file,
-    endpoint: '/api/chat/validate-attachment',
-    allowVideo: true,
-  });
+  const meta = normalizeClientAttachmentMeta(params.file, true);
 
-  const bucketHealth = await checkStorageBucketAvailability(firebaseConfig.storageBucket, true);
-  if (!bucketHealth.available && bucketHealth.status === 'not_activated') {
-    throw new Error(
-      bucketHealth.reason ||
-        `Firebase Storage bucket "${firebaseConfig.storageBucket}" is not provisioned in Firebase Console (HTTP 404).`
-    );
-  }
-  if (bucketHealth.status === 'permission_error') {
-    throw new Error(
-      bucketHealth.reason ||
-        `Firebase Storage permission denied on bucket "${firebaseConfig.storageBucket}".`
-    );
-  }
-
-  const objectPath = `chat-media/${user.uid}/${params.messageId}/${Date.now()}_${validated.safeFileName}`;
-  const fileRef = storageRef(storage, objectPath);
-
-  const url = await new Promise<string>((resolve, reject) => {
-    const task = uploadBytesResumable(fileRef, params.file, {
-      contentType: validated.normalizedMime,
+  try {
+    const uploaded = await uploadMediaToActiveStorage({
+      file: params.file,
+      fileName: meta.safeFileName,
+      mimeType: meta.normalizedMime,
+      folder: 'chat-media',
+      contextId: params.messageId,
+      onProgress: params.onProgress,
+      signal: params.signal,
+      timeoutMs: 45000,
     });
-    let settled = false;
 
-    const cleanup = () => {
-      clearTimeout(timer);
-      if (params.signal) {
-        params.signal.removeEventListener('abort', handleAbort);
-      }
+    return {
+      type: uploaded.kind,
+      url: uploaded.url,
+      name: uploaded.safeFileName,
     };
-
-    const handleAbort = () => {
-      if (settled) return;
-      settled = true;
-      try {
-        task.cancel();
-      } catch {
-        // ignore cancel error
-      }
-      cleanup();
-      reject(new Error('Upload cancelled by user.'));
-    };
-
-    if (params.signal) {
-      params.signal.addEventListener('abort', handleAbort, { once: true });
-    }
-
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      try {
-        task.cancel();
-      } catch {
-        // ignore cancel error
-      }
-      cleanup();
-      reject(
-        new Error(
-          `Upload timed out after 45s on Firebase Storage bucket "${firebaseConfig.storageBucket}". Check your network connection and retry.`
-        )
-      );
-    }, 45000);
-
-    task.on(
-      'state_changed',
-      (snap) => {
-        if (params.onProgress && snap.totalBytes > 0) {
-          params.onProgress(Math.round((snap.bytesTransferred / snap.totalBytes) * 100));
-        }
-      },
-      (err) => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        reject(new Error(diagnoseFirebaseStorageError(err, firebaseConfig.storageBucket, bucketHealth)));
-      },
-      async () => {
-        try {
-          const downloadUrl = await getDownloadURL(task.snapshot.ref);
-          if (settled) return;
-          settled = true;
-          cleanup();
-          resolve(downloadUrl);
-        } catch (err) {
-          if (settled) return;
-          settled = true;
-          cleanup();
-          reject(
-            new Error(diagnoseFirebaseStorageError(err, firebaseConfig.storageBucket, bucketHealth))
-          );
-        }
-      }
-    );
-  });
-
-  return {
-    type: validated.kind,
-    url,
-    name: validated.safeFileName,
-  };
+  } catch (err) {
+    throw new Error(diagnoseStorageError(err));
+  }
 }
 
 // ============================================================================

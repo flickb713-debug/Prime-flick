@@ -42,19 +42,19 @@ export class ErrorBoundary extends React.Component<
       }
 
       return (
-        <div className="min-h-screen bg-[#212121] text-white flex items-center justify-center p-6">
-          <div className="max-w-lg w-full bg-[#303030] border border-[#3A3A3A] rounded-2xl p-6 space-y-4">
+        <div className="min-h-screen bg-[#09090D] text-white flex items-center justify-center p-6">
+          <div className="max-w-lg w-full bg-[#121218] border border-white/[0.08] rounded-2xl p-6 space-y-4 shadow-2xl">
             <div className="flex items-center gap-3">
               <div className="w-2.5 h-2.5 rounded-full bg-[#DC143C]" />
-              <h1 className="text-lg font-semibold tracking-tight">Something went wrong</h1>
+              <h1 className="text-lg font-display font-bold tracking-tight">Something went wrong</h1>
             </div>
-            <p className="text-sm text-[#A1A1AA] leading-relaxed">
+            <p className="text-sm text-zinc-400 leading-relaxed">
               {parsedDetail ?? this.state.errorMessage}
             </p>
             <button
               type="button"
               onClick={() => window.location.reload()}
-              className="px-4 py-2.5 rounded-lg bg-white text-[#171717] text-sm font-medium hover:bg-neutral-200 transition-colors cursor-pointer"
+              className="min-h-[44px] px-4 py-2.5 rounded-xl bg-[#DC143C] hover:bg-[#b91032] text-white text-sm font-semibold transition-colors cursor-pointer"
             >
               Reload PRIME FLICK
             </button>

@@ -65,21 +65,23 @@ export function SiteFooter({
             }
           : undefined
       }
-      className={`mt-12 border-t border-zinc-200 dark:border-[#3A3A3A] pt-6 pb-8 transition-all ${
+      className={`mt-12 border-t border-zinc-200/90 dark:border-white/[0.08] pt-6 pb-8 pf-safe-bottom transition-all ${
         editorActive ? 'cursor-pointer rounded-xl px-4 hover:ring-2 hover:ring-[#DC143C]/60' : ''
       } ${isSelected ? 'ring-2 ring-[#DC143C] bg-[#DC143C]/5' : ''} ${
         !footer.visible && editorActive ? 'opacity-45' : ''
       }`}
     >
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-xs text-zinc-500 dark:text-[#A1A1AA]">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-xs text-zinc-500 dark:text-zinc-400">
         <div className="space-y-1">
-          <p className="font-medium text-zinc-800 dark:text-zinc-200">
+          <p className="font-semibold text-zinc-800 dark:text-zinc-200">
             {footer.copyrightText}
           </p>
-          {footer.secondaryText && <p>{footer.secondaryText}</p>}
+          {footer.secondaryText && (
+            <p className="text-zinc-500 dark:text-zinc-500">{footer.secondaryText}</p>
+          )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-4">
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
           {footer.links.map((link, idx) => {
             const isExternal = link.url.startsWith('https://') || link.url.startsWith('http://');
             return (
@@ -90,7 +92,7 @@ export function SiteFooter({
                 rel={isExternal ? 'noopener noreferrer' : undefined}
                 onClick={(e) => handleLinkClick(link.url, e)}
                 style={{ color: isExternal ? accent : undefined }}
-                className="font-medium hover:text-zinc-900 dark:hover:text-white inline-flex items-center gap-1 transition-colors"
+                className="font-medium hover:text-zinc-950 dark:hover:text-white inline-flex items-center gap-1 transition-colors whitespace-nowrap"
               >
                 <span>{link.label}</span>
                 {isExternal && <ArrowUpRight className="w-3 h-3" />}

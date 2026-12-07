@@ -29,7 +29,7 @@ interface HomePageProps {
 }
 
 const SPACING_CLASS: Record<'compact' | 'normal' | 'relaxed', string> = {
-  compact: 'space-y-4',
+  compact: 'space-y-5',
   normal: 'space-y-8',
   relaxed: 'space-y-12',
 };
@@ -119,7 +119,7 @@ export function HomePage({
       setCopiedId(true);
       setTimeout(() => setCopiedId(false), 1800);
     } catch {
-      // ignore
+      // ignore clipboard restrictions
     }
   };
 
@@ -151,7 +151,7 @@ export function HomePage({
           },
           className: `relative transition-all cursor-pointer ${radiusCls} ${
             isSelected
-              ? 'ring-2 ring-[#DC143C] ring-offset-2 ring-offset-[#171717]'
+              ? 'ring-2 ring-[#DC143C] ring-offset-2 ring-offset-[#09090D]'
               : 'hover:ring-2 hover:ring-[#DC143C]/60'
           } ${!section.visible ? 'opacity-45' : ''}`,
         }
@@ -163,19 +163,19 @@ export function HomePage({
         config.branding.heroBannerUrl ||
           '/src/assets/images/guild_frame_backdrop_1795790121481.jpg'
       );
-      const overlayAlpha = Math.max(0.2, Math.min(0.95, (hero.overlayOpacity ?? 75) / 100));
+      const overlayAlpha = Math.max(0.32, Math.min(0.94, (hero.overlayOpacity ?? 75) / 100));
 
       return (
         <div key={section.id} {...wrapProps}>
           {editorActive && (
-            <div className="absolute top-2 right-2 z-20 px-2 py-0.5 rounded bg-black/80 border border-[#3A3A3A] text-[10px] font-mono text-white pointer-events-none">
+            <div className="absolute top-2 right-2 z-20 px-2 py-0.5 rounded bg-black/80 border border-white/15 text-[10px] font-mono text-white pointer-events-none">
               {section.label} {!section.visible ? '(Hidden)' : ''}
             </div>
           )}
 
           <section
             aria-label="PRIME FLICK Guild Showcase"
-            className={`relative overflow-hidden ${radiusCls} border border-zinc-200 dark:border-[#3A3A3A] bg-zinc-900 dark:bg-[#171717]`}
+            className={`relative overflow-hidden ${radiusCls} border border-zinc-200/80 dark:border-white/[0.1] bg-[#0B0B10] shadow-xl`}
           >
             {!backdropFailed && bannerSrc && (
               <img
@@ -183,30 +183,36 @@ export function HomePage({
                 alt="PRIME FLICK Guild Backdrop"
                 referrerPolicy="no-referrer"
                 onError={() => setBackdropFailed(true)}
-                className="absolute inset-0 w-full h-full object-cover opacity-65"
+                className="absolute inset-0 w-full h-full object-cover opacity-60"
               />
             )}
             <div
               className="absolute inset-0"
               style={{
-                background: `linear-gradient(to bottom, rgba(0,0,0,${overlayAlpha}), rgba(0,0,0,${overlayAlpha * 0.92}), rgba(23,23,23,0.96))`,
+                background: `linear-gradient(135deg, rgba(8,8,12,${overlayAlpha}) 0%, rgba(12,12,18,${overlayAlpha * 0.88}) 52%, rgba(9,9,13,0.97) 100%)`,
               }}
               aria-hidden="true"
             />
-
             <div
-              className="pointer-events-none absolute top-3 left-3 w-5 h-5 border-t-2 border-l-2"
-              style={{ borderColor: accent }}
-            />
-            <div className="pointer-events-none absolute top-3 right-3 w-5 h-5 border-t-2 border-r-2 border-white/25" />
-            <div className="pointer-events-none absolute bottom-3 left-3 w-5 h-5 border-b-2 border-l-2 border-white/25" />
-            <div
-              className="pointer-events-none absolute bottom-3 right-3 w-5 h-5 border-b-2 border-r-2"
-              style={{ borderColor: accent }}
+              className="pointer-events-none absolute -top-24 -right-24 w-72 h-72 rounded-full opacity-35 blur-3xl"
+              style={{ backgroundColor: accent }}
+              aria-hidden="true"
             />
 
-            <div className="relative z-10 px-5 py-8 sm:px-8 sm:py-10 lg:px-10 lg:py-12">
-              <div className="flex flex-col md:flex-row items-center md:items-start gap-6 lg:gap-8">
+            {/* Precision Tactical Corner Brackets */}
+            <div
+              className="pointer-events-none absolute top-3.5 left-3.5 w-5 h-5 border-t-2 border-l-2"
+              style={{ borderColor: accent }}
+            />
+            <div className="pointer-events-none absolute top-3.5 right-3.5 w-5 h-5 border-t-2 border-r-2 border-white/20" />
+            <div className="pointer-events-none absolute bottom-3.5 left-3.5 w-5 h-5 border-b-2 border-l-2 border-white/20" />
+            <div
+              className="pointer-events-none absolute bottom-3.5 right-3.5 w-5 h-5 border-b-2 border-r-2"
+              style={{ borderColor: accent }}
+            />
+
+            <div className="relative z-10 px-5 py-8 sm:px-8 sm:py-10 lg:px-11 lg:py-12">
+              <div className="flex flex-col md:flex-row items-center md:items-start gap-7 lg:gap-9">
                 <div
                   onClick={
                     editorActive
@@ -218,7 +224,7 @@ export function HomePage({
                   }
                   className="flex flex-col items-center gap-3 shrink-0"
                 >
-                  <div className="p-2 rounded-2xl bg-[#212121]/90 border border-[#3A3A3A] shadow-lg">
+                  <div className="p-2 rounded-2xl bg-[#0D0D13]/95 border border-white/[0.12] shadow-[0_12px_32px_rgba(0,0,0,0.6)]">
                     <PrimeFlickEmblem
                       variant="artwork"
                       size={112}
@@ -226,44 +232,45 @@ export function HomePage({
                       className="rounded-xl"
                     />
                   </div>
-                  <span className="font-mono-tabular text-[11px] tracking-[0.2em] text-[#A1A1AA] uppercase">
+                  <span className="font-mono-tabular text-[11px] tracking-[0.2em] text-zinc-400 uppercase">
                     {hero.gameTag}
                   </span>
                 </div>
 
                 <div className="flex-1 min-w-0 text-center md:text-left">
-                  <div className="flex flex-wrap items-center justify-center md:justify-start gap-2 text-xs text-[#A1A1AA] mb-2">
+                  <div className="inline-flex items-center gap-2 text-xs font-mono-tabular uppercase tracking-[0.14em] text-zinc-300/90 mb-2">
+                    <span className="w-4 h-[2px] inline-block" style={{ backgroundColor: accent }} />
                     <span>{hero.kickerText}</span>
                   </div>
 
-                  <h1 className="text-3xl sm:text-4xl lg:text-5xl font-bold tracking-tight text-white">
+                  <h1 className="font-display text-3xl sm:text-4xl lg:text-[2.75rem] font-extrabold tracking-tight text-white text-balance leading-[1.12]">
                     {hero.title}
                   </h1>
 
-                  <p className="mt-2.5 text-sm sm:text-base text-[#A1A1AA] max-w-2xl leading-relaxed">
+                  <p className="mt-3 text-sm sm:text-base text-zinc-300 max-w-2xl leading-relaxed">
                     {hero.description}
                   </p>
 
                   {hero.showStatsGrid && (
                     <div className="mt-6 grid grid-cols-2 lg:grid-cols-4 gap-3">
-                      <div className="rounded-xl bg-[#212121]/90 border border-[#3A3A3A] px-4 py-3.5 text-left">
-                        <div className="text-xs text-[#A1A1AA]">Guild Level</div>
-                        <div className="mt-1 font-mono-tabular text-base sm:text-lg font-semibold text-white">
+                      <div className="rounded-xl bg-white/[0.04] backdrop-blur-sm border border-white/[0.09] px-4 py-3.5 text-left">
+                        <div className="text-[11px] font-medium text-zinc-400">Guild Level</div>
+                        <div className="mt-1 font-mono-tabular text-base sm:text-lg font-bold text-white">
                           {levelDisplay}
                         </div>
                       </div>
 
-                      <div className="rounded-xl bg-[#212121]/90 border border-[#3A3A3A] px-4 py-3.5 text-left">
-                        <div className="text-xs text-[#A1A1AA]">Guild ID</div>
+                      <div className="rounded-xl bg-white/[0.04] backdrop-blur-sm border border-white/[0.09] px-4 py-3.5 text-left">
+                        <div className="text-[11px] font-medium text-zinc-400">Guild ID</div>
                         <div className="mt-1 flex items-center justify-between gap-2">
-                          <span className="font-mono-tabular text-base sm:text-lg font-semibold text-white truncate">
+                          <span className="font-mono-tabular text-base sm:text-lg font-bold text-white truncate">
                             {displayGuildId}
                           </span>
                           <button
                             type="button"
                             onClick={handleCopyGuildId}
                             aria-label="Copy Guild ID"
-                            className="min-w-[32px] min-h-[32px] rounded-lg flex items-center justify-center text-[#A1A1AA] hover:text-white hover:bg-[#303030] transition-colors cursor-pointer shrink-0"
+                            className="min-w-[32px] min-h-[32px] rounded-lg flex items-center justify-center text-zinc-400 hover:text-white hover:bg-white/[0.08] transition-colors cursor-pointer shrink-0"
                           >
                             {copiedId ? (
                               <Check className="w-3.5 h-3.5 text-emerald-400" />
@@ -274,18 +281,18 @@ export function HomePage({
                         </div>
                       </div>
 
-                      <div className="rounded-xl bg-[#212121]/90 border border-[#3A3A3A] px-4 py-3.5 text-left">
-                        <div className="text-xs text-[#A1A1AA]">Guild Glory</div>
-                        <div className="mt-1 font-mono-tabular text-base sm:text-lg font-semibold text-white">
+                      <div className="rounded-xl bg-white/[0.04] backdrop-blur-sm border border-white/[0.09] px-4 py-3.5 text-left">
+                        <div className="text-[11px] font-medium text-zinc-400">Guild Glory</div>
+                        <div className="mt-1 font-mono-tabular text-base sm:text-lg font-bold text-white">
                           {guildSettings.guildGlory !== null && guildSettings.guildGlory !== undefined
                             ? guildSettings.guildGlory.toLocaleString()
                             : 'Weekly Update'}
                         </div>
                       </div>
 
-                      <div className="rounded-xl bg-[#212121]/90 border border-[#3A3A3A] px-4 py-3.5 text-left">
-                        <div className="text-xs text-[#A1A1AA]">Region</div>
-                        <div className="mt-1 flex items-center gap-1.5 text-base sm:text-lg font-semibold text-white">
+                      <div className="rounded-xl bg-white/[0.04] backdrop-blur-sm border border-white/[0.09] px-4 py-3.5 text-left">
+                        <div className="text-[11px] font-medium text-zinc-400">Region</div>
+                        <div className="mt-1 flex items-center gap-1.5 text-base sm:text-lg font-bold text-white">
                           <MapPin className="w-4 h-4 shrink-0" style={{ color: accent }} />
                           <span className="truncate">{hero.regionLabel}</span>
                         </div>
@@ -293,7 +300,7 @@ export function HomePage({
                     </div>
                   )}
 
-                  <div className="mt-5 flex flex-wrap items-center justify-center md:justify-start gap-2.5">
+                  <div className="mt-6 flex flex-wrap items-center justify-center md:justify-start gap-3">
                     {hero.primaryButtonLabel && (
                       <button
                         type="button"
@@ -305,7 +312,7 @@ export function HomePage({
                           }
                           goPage(hero.primaryButtonLink);
                         }}
-                        className="min-h-[42px] px-4 py-2 rounded-xl bg-white text-[#171717] text-sm font-semibold hover:bg-zinc-200 transition-colors inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
+                        className="min-h-[44px] px-5 py-2.5 rounded-xl bg-white text-zinc-950 text-sm font-semibold hover:bg-zinc-200 transition-colors inline-flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0 shadow-lg"
                       >
                         <Users className="w-4 h-4" />
                         <span>{hero.primaryButtonLabel}</span>
@@ -326,7 +333,7 @@ export function HomePage({
                           }
                           goPage(hero.secondaryButtonLink);
                         }}
-                        className="min-h-[42px] px-4 py-2 rounded-xl bg-[#303030] border border-[#3A3A3A] text-white text-sm font-medium hover:bg-[#3A3A3A] transition-colors inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
+                        className="min-h-[44px] px-5 py-2.5 rounded-xl bg-white/[0.08] border border-white/[0.14] text-white text-sm font-medium hover:bg-white/[0.14] transition-colors inline-flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
                       >
                         <Trophy className="w-4 h-4" style={{ color: accent }} />
                         <span>{hero.secondaryButtonLabel}</span>
@@ -347,7 +354,7 @@ export function HomePage({
         <div key={section.id} {...wrapProps}>
           {editorActive && (
             <div className="mb-1.5 flex justify-end">
-              <span className="px-2 py-0.5 rounded bg-black/80 border border-[#3A3A3A] text-[10px] font-mono text-white">
+              <span className="px-2 py-0.5 rounded bg-black/80 border border-white/15 text-[10px] font-mono text-white">
                 {section.label} {!section.visible ? '(Hidden)' : ''}
               </span>
             </div>
@@ -355,25 +362,25 @@ export function HomePage({
 
           <section aria-label="Guild Community Channels" className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div
-              className={`${radiusCls} bg-zinc-50 dark:bg-[#303030] border border-zinc-200 dark:border-[#3A3A3A] p-6 sm:p-7 flex flex-col justify-between gap-6`}
+              className={`${radiusCls} bg-white dark:bg-[#121218] border border-zinc-200/90 dark:border-white/[0.08] p-6 sm:p-7 flex flex-col justify-between gap-6 shadow-sm`}
             >
               <div>
                 <div className="flex items-center justify-between gap-3">
                   <div
-                    className="w-11 h-11 rounded-xl bg-white dark:bg-[#212121] border border-zinc-200 dark:border-[#3A3A3A] flex items-center justify-center"
+                    className="w-11 h-11 rounded-xl bg-slate-100 dark:bg-white/[0.05] border border-zinc-200 dark:border-white/[0.08] flex items-center justify-center"
                     style={{ color: accent }}
                   >
                     <MessageCircle className="w-5 h-5" />
                   </div>
-                  <span className="font-mono-tabular text-xs text-zinc-500 dark:text-[#A1A1AA]">
+                  <span className="font-mono-tabular text-xs font-medium text-emerald-600 dark:text-emerald-400">
                     {c.whatsappStatus}
                   </span>
                 </div>
 
-                <h2 className="mt-5 text-xl font-bold text-zinc-900 dark:text-white">
+                <h2 className="mt-5 font-display text-xl font-bold text-zinc-950 dark:text-white">
                   {c.whatsappTitle}
                 </h2>
-                <p className="mt-2 text-sm text-zinc-600 dark:text-[#A1A1AA] leading-relaxed">
+                <p className="mt-2 text-sm text-zinc-600 dark:text-zinc-400 leading-relaxed">
                   {c.whatsappDescription}
                 </p>
               </div>
@@ -390,7 +397,7 @@ export function HomePage({
                   }
                 }}
                 style={{ backgroundColor: accent }}
-                className="w-full min-h-[46px] px-5 py-3 rounded-xl hover:opacity-90 text-white text-sm font-semibold tracking-wide inline-flex items-center justify-center gap-2 transition-opacity whitespace-nowrap"
+                className="w-full min-h-[46px] px-5 py-3 rounded-xl hover:opacity-95 text-white text-sm font-semibold tracking-wide inline-flex items-center justify-center gap-2 transition-opacity whitespace-nowrap"
               >
                 <span>{c.whatsappButtonLabel}</span>
                 <ArrowUpRight className="w-4 h-4" />
@@ -398,22 +405,22 @@ export function HomePage({
             </div>
 
             <div
-              className={`${radiusCls} bg-zinc-50 dark:bg-[#303030] border border-zinc-200 dark:border-[#3A3A3A] p-6 sm:p-7 flex flex-col justify-between gap-6`}
+              className={`${radiusCls} bg-white dark:bg-[#121218] border border-zinc-200/90 dark:border-white/[0.08] p-6 sm:p-7 flex flex-col justify-between gap-6 shadow-sm`}
             >
               <div>
                 <div className="flex items-center justify-between gap-3">
-                  <div className="w-11 h-11 rounded-xl bg-white dark:bg-[#212121] border border-zinc-200 dark:border-[#3A3A3A] flex items-center justify-center text-zinc-700 dark:text-zinc-200">
+                  <div className="w-11 h-11 rounded-xl bg-slate-100 dark:bg-white/[0.05] border border-zinc-200 dark:border-white/[0.08] flex items-center justify-center text-zinc-700 dark:text-zinc-200">
                     <Disc className="w-5 h-5" />
                   </div>
-                  <span className="font-mono-tabular text-xs text-zinc-500 dark:text-[#A1A1AA]">
+                  <span className="font-mono-tabular text-xs text-zinc-500 dark:text-zinc-400">
                     {c.discordStatus}
                   </span>
                 </div>
 
-                <h2 className="mt-5 text-xl font-bold text-zinc-900 dark:text-white">
+                <h2 className="mt-5 font-display text-xl font-bold text-zinc-950 dark:text-white">
                   {c.discordTitle}
                 </h2>
-                <p className="mt-2 text-sm text-zinc-600 dark:text-[#A1A1AA] leading-relaxed">
+                <p className="mt-2 text-sm text-zinc-600 dark:text-zinc-400 leading-relaxed">
                   {c.discordDescription}
                 </p>
               </div>
@@ -428,7 +435,7 @@ export function HomePage({
                   }
                   openDiscordModal();
                 }}
-                className="w-full min-h-[46px] px-5 py-3 rounded-xl bg-zinc-900 dark:bg-[#212121] border border-zinc-300 dark:border-[#3A3A3A] hover:bg-zinc-800 dark:hover:bg-[#171717] text-white text-sm font-semibold tracking-wide inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+                className="w-full min-h-[46px] px-5 py-3 rounded-xl bg-zinc-900 dark:bg-white/[0.06] border border-zinc-300 dark:border-white/[0.1] hover:bg-zinc-800 dark:hover:bg-white/[0.1] text-white text-sm font-semibold tracking-wide inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
               >
                 <Shield className="w-4 h-4" style={{ color: accent }} />
                 <span>{c.discordButtonLabel}</span>
@@ -448,7 +455,7 @@ export function HomePage({
         <div key={section.id} {...wrapProps}>
           {editorActive && (
             <div className="mb-1.5 flex justify-end">
-              <span className="px-2 py-0.5 rounded bg-black/80 border border-[#3A3A3A] text-[10px] font-mono text-white">
+              <span className="px-2 py-0.5 rounded bg-black/80 border border-white/15 text-[10px] font-mono text-white">
                 {section.label} {!section.visible ? '(Hidden)' : ''}
               </span>
             </div>
@@ -456,7 +463,7 @@ export function HomePage({
 
           <section
             style={{ backgroundColor: cu.backgroundColor || undefined }}
-            className={`${radiusCls} border border-zinc-200 dark:border-[#3A3A3A] bg-zinc-50 dark:bg-[#303030] p-6 sm:p-8 ${
+            className={`${radiusCls} border border-zinc-200/90 dark:border-white/[0.08] bg-white dark:bg-[#121218] p-6 sm:p-8 shadow-sm ${
               isCentered ? 'text-center' : 'grid grid-cols-1 md:grid-cols-2 gap-6 items-center'
             }`}
           >
@@ -465,7 +472,8 @@ export function HomePage({
                 <img
                   src={resolvePublicAssetUrl(cu.imageUrl) || ''}
                   alt={cu.heading}
-                  className="w-full max-h-72 object-cover rounded-xl border border-[#3A3A3A]"
+                  referrerPolicy="no-referrer"
+                  className="w-full max-h-72 object-cover rounded-xl border border-zinc-200 dark:border-white/[0.1]"
                 />
               </div>
             )}
@@ -473,14 +481,16 @@ export function HomePage({
             <div className={isCentered ? 'max-w-2xl mx-auto space-y-3' : 'space-y-3'}>
               {cu.kicker && (
                 <div
-                  className="text-xs font-mono uppercase tracking-widest font-semibold"
+                  className="text-xs font-mono-tabular uppercase tracking-widest font-semibold"
                   style={{ color: accent }}
                 >
                   {cu.kicker}
                 </div>
               )}
-              <h2 className="text-2xl font-bold text-zinc-900 dark:text-white">{cu.heading}</h2>
-              <p className="text-sm text-zinc-600 dark:text-[#A1A1AA] leading-relaxed whitespace-pre-line">
+              <h2 className="font-display text-2xl font-bold text-zinc-950 dark:text-white">
+                {cu.heading}
+              </h2>
+              <p className="text-sm text-zinc-600 dark:text-zinc-400 leading-relaxed whitespace-pre-line">
                 {cu.body}
               </p>
               {cu.buttonLabel && (
@@ -496,7 +506,7 @@ export function HomePage({
                       goPage(cu.buttonLink || 'player');
                     }}
                     style={{ backgroundColor: accent }}
-                    className="min-h-[42px] px-5 py-2 rounded-xl text-white text-xs font-semibold tracking-wider uppercase inline-flex items-center gap-2 hover:opacity-90 cursor-pointer"
+                    className="min-h-[44px] px-5 py-2.5 rounded-xl text-white text-xs font-semibold tracking-wider uppercase inline-flex items-center gap-2 hover:opacity-95 cursor-pointer whitespace-nowrap"
                   >
                     <span>{cu.buttonLabel}</span>
                     <ArrowUpRight className="w-3.5 h-3.5" />
@@ -510,7 +520,8 @@ export function HomePage({
                 <img
                   src={resolvePublicAssetUrl(cu.imageUrl) || ''}
                   alt={cu.heading}
-                  className="w-full max-h-72 object-cover rounded-xl border border-[#3A3A3A]"
+                  referrerPolicy="no-referrer"
+                  className="w-full max-h-72 object-cover rounded-xl border border-zinc-200 dark:border-white/[0.1]"
                 />
               </div>
             )}
@@ -560,10 +571,9 @@ export function HomePage({
               ? 'Verified Free Fire Player Profile'
               : 'Free Fire Player Profile (Pending Verification)'
           }
-          className={`relative overflow-hidden ${radiusCls} border border-zinc-200 dark:border-[#3A3A3A] bg-zinc-900 dark:bg-[#171717] shadow-xl`}
+          className={`relative overflow-hidden ${radiusCls} border border-zinc-200/90 dark:border-white/[0.1] bg-white dark:bg-[#121218] shadow-lg`}
         >
-          {/* Profile Banner Area (Real extracted wide banner in 3:1 responsive container — never stretched) */}
-          <div className="relative w-full aspect-[3/1] min-h-[104px] max-h-44 bg-gradient-to-r from-[#18070B] via-[#2A0912] to-[#111114] overflow-hidden">
+          <div className="relative w-full aspect-[3/1] min-h-[104px] max-h-44 bg-gradient-to-r from-[#140509] via-[#260911] to-[#0D0D12] overflow-hidden">
             {resolvedProfileBanner && !profileBannerFailed ? (
               <img
                 src={resolvedProfileBanner}
@@ -573,25 +583,27 @@ export function HomePage({
                 className="w-full h-full object-cover object-center"
               />
             ) : (
-              <div className="absolute top-3 left-3 px-2 py-0.5 rounded bg-black/55 border border-zinc-800 text-[10px] font-mono text-zinc-400">
-                Banner: Not detected
+              <div className="absolute top-3 left-3 text-[11px] font-mono-tabular text-zinc-400">
+                Custom banner available in Account
               </div>
             )}
             <div
-              className="absolute inset-0 bg-gradient-to-t from-[#171717] via-[#171717]/35 to-transparent"
+              className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/30 to-transparent"
               aria-hidden="true"
             />
-            {displayProfile.verified ? (
-              <div className="absolute top-3 right-3 px-2.5 py-1 rounded-lg bg-black/75 border border-emerald-500/40 text-[11px] font-semibold text-emerald-300 inline-flex items-center gap-1.5 backdrop-blur-sm">
-                <ShieldCheck className="w-3.5 h-3.5" />
-                <span>Verified Free Fire Profile</span>
-              </div>
-            ) : (
-              <div className="absolute top-3 right-3 px-2.5 py-1 rounded-lg bg-black/75 border border-amber-500/45 text-[11px] font-semibold text-amber-300 inline-flex items-center gap-1.5 backdrop-blur-sm">
-                <Clock className="w-3.5 h-3.5" />
-                <span>Pending Verification</span>
-              </div>
-            )}
+            <div className="absolute top-3 right-3">
+              {displayProfile.verified ? (
+                <div className="px-2.5 py-1 rounded-lg bg-black/75 border border-emerald-500/40 text-[11px] font-semibold text-emerald-300 inline-flex items-center gap-1.5 backdrop-blur-sm">
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>Verified Profile</span>
+                </div>
+              ) : (
+                <div className="px-2.5 py-1 rounded-lg bg-black/75 border border-amber-500/45 text-[11px] font-semibold text-amber-300 inline-flex items-center gap-1.5 backdrop-blur-sm">
+                  <Clock className="w-3.5 h-3.5" />
+                  <span>Pending Verification</span>
+                </div>
+              )}
+            </div>
           </div>
 
           <div className="relative px-4 pb-5 sm:px-7 sm:pb-6 -mt-10 sm:-mt-12 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
@@ -602,10 +614,10 @@ export function HomePage({
                   alt={`${displayProfile.ign} avatar`}
                   referrerPolicy="no-referrer"
                   onError={() => setProfileAvatarFailed(true)}
-                  className="w-20 h-20 sm:w-24 sm:h-24 aspect-square rounded-2xl object-contain object-center border-2 border-[#171717] ring-2 ring-[#DC143C]/65 bg-[#111114] p-0.5 shrink-0 shadow-lg"
+                  className="w-20 h-20 sm:w-24 sm:h-24 aspect-square rounded-2xl object-contain object-center border-2 border-white dark:border-[#121218] ring-2 ring-[#DC143C]/70 bg-black p-0.5 shrink-0 shadow-lg"
                 />
               ) : (
-                <div className="w-20 h-20 sm:w-24 sm:h-24 aspect-square rounded-2xl border-2 border-[#171717] ring-2 ring-[#DC143C]/50 bg-[#111114] flex items-center justify-center shrink-0 shadow-lg p-2">
+                <div className="w-20 h-20 sm:w-24 sm:h-24 aspect-square rounded-2xl border-2 border-white dark:border-[#121218] ring-2 ring-[#DC143C]/55 bg-[#101015] flex items-center justify-center shrink-0 shadow-lg p-2">
                   <PrimeFlickEmblem
                     size={58}
                     customUrl={config.branding.logoUrl || null}
@@ -614,64 +626,75 @@ export function HomePage({
               )}
 
               <div className="min-w-0 pt-2">
-                <h2 className="text-xl sm:text-2xl font-display font-bold text-white truncate">
+                <h2 className="text-xl sm:text-2xl font-display font-bold text-zinc-950 dark:text-white truncate">
                   {displayProfile.ign}
                 </h2>
-                <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-zinc-400">
-                  <span className="font-mono-tabular text-zinc-300">
-                    ID: {displayProfile.uid}
+                <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-zinc-600 dark:text-zinc-400">
+                  <span className="font-mono-tabular font-medium text-zinc-800 dark:text-zinc-200">
+                    UID {displayProfile.uid}
                   </span>
                   {displayProfile.role && (
-                    <span className="px-2 py-0.5 rounded bg-[#27272A] border border-[#3A3A3A] text-zinc-200 font-medium">
-                      {displayProfile.role}
-                    </span>
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-semibold text-zinc-900 dark:text-zinc-200">
+                        {displayProfile.role}
+                      </span>
+                    </>
                   )}
+                  <span aria-hidden="true">·</span>
                   <span className="font-mono-tabular">
-                    {displayProfile.level !== null ? `Lvl ${displayProfile.level}` : 'Level: Not detected'}
+                    {displayProfile.level !== null ? `Lvl ${displayProfile.level}` : 'Level N/A'}
                   </span>
                   {displayProfile.totalGlory !== null && (
-                    <span className="font-mono-tabular text-emerald-400 font-semibold">
-                      Glory: {displayProfile.totalGlory.toLocaleString()}
-                    </span>
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono-tabular text-emerald-600 dark:text-emerald-400 font-semibold">
+                        {displayProfile.totalGlory.toLocaleString()} Glory
+                      </span>
+                    </>
                   )}
                   {displayProfile.otherDetails?.guildName && (
-                    <span className="text-zinc-300">
-                      Guild: {displayProfile.otherDetails.guildName}
-                    </span>
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span>{displayProfile.otherDetails.guildName}</span>
+                    </>
                   )}
                   {displayProfile.otherDetails?.likes !== null &&
                     displayProfile.otherDetails?.likes !== undefined && (
-                      <span className="inline-flex items-center gap-1 font-mono-tabular text-zinc-300">
-                        <Heart className="w-3 h-3 text-[#DC143C]" />
-                        {displayProfile.otherDetails.likes.toLocaleString()}
-                      </span>
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="inline-flex items-center gap-1 font-mono-tabular">
+                          <Heart className="w-3 h-3 text-[#DC143C]" />
+                          {displayProfile.otherDetails.likes.toLocaleString()}
+                        </span>
+                      </>
                     )}
                   {displayProfile.otherDetails?.rank && (
-                    <span className="text-amber-300 font-medium">
-                      {displayProfile.otherDetails.rank}
-                    </span>
-                  )}
-                  {displayProfile.otherDetails?.extraInfo && (
-                    <span className="text-zinc-400">
-                      {displayProfile.otherDetails.extraInfo}
-                    </span>
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="text-amber-600 dark:text-amber-300 font-medium">
+                        {displayProfile.otherDetails.rank}
+                      </span>
+                    </>
                   )}
                 </div>
                 {!displayProfile.verified && (
-                  <p className="mt-1.5 text-[11px] text-amber-300/90">
+                  <p className="mt-1.5 text-[11px] text-amber-600 dark:text-amber-300/90">
                     Pending Verification — UID &amp; profile authenticity check is in progress.
                   </p>
                 )}
                 {reprocessingProfile && (
-                  <p className="mt-1.5 text-[11px] text-zinc-300">
-                    Reprocessing saved Free Fire screenshot to extract verified square avatar &amp; banner...
+                  <p className="mt-1.5 text-[11px] text-zinc-600 dark:text-zinc-300">
+                    Reprocessing saved Free Fire screenshot to extract verified avatar &amp; banner...
                   </p>
                 )}
                 {reprocessError && (
-                  <p className="mt-1.5 text-[11px] text-red-300">{reprocessError}</p>
+                  <p className="mt-1.5 text-[11px] text-[#DC143C] dark:text-red-300">{reprocessError}</p>
                 )}
                 {reprocessSuccessMsg && (
-                  <p className="mt-1.5 text-[11px] text-emerald-300">{reprocessSuccessMsg}</p>
+                  <p className="mt-1.5 text-[11px] text-emerald-600 dark:text-emerald-300">
+                    {reprocessSuccessMsg}
+                  </p>
                 )}
               </div>
             </div>
@@ -682,9 +705,11 @@ export function HomePage({
                   type="button"
                   disabled={reprocessingProfile}
                   onClick={() => void reprocessSavedProfileNow()}
-                  className="min-h-[44px] px-3.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-[#3A3A3A] hover:border-[#DC143C] text-xs font-semibold text-zinc-200 hover:text-white inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-55 transition-colors"
+                  className="min-h-[44px] px-3.5 rounded-xl bg-slate-100 dark:bg-white/[0.06] hover:bg-slate-200 dark:hover:bg-white/[0.1] border border-zinc-200 dark:border-white/[0.1] hover:border-[#DC143C]/60 text-xs font-semibold text-zinc-800 dark:text-zinc-200 inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-55 transition-colors whitespace-nowrap"
                 >
-                  <RotateCcw className={`w-3.5 h-3.5 text-[#DC143C] ${reprocessingProfile ? 'animate-spin' : ''}`} />
+                  <RotateCcw
+                    className={`w-3.5 h-3.5 text-[#DC143C] ${reprocessingProfile ? 'animate-spin' : ''}`}
+                  />
                   <span>{reprocessingProfile ? 'Fixing...' : 'Fix Avatar & Banner'}</span>
                 </button>
               )}
@@ -693,16 +718,16 @@ export function HomePage({
                 <button
                   type="button"
                   onClick={() => goPage('player')}
-                  className="min-h-[44px] px-4 rounded-xl bg-[#27272A] hover:bg-[#323236] border border-[#3A3A3A] hover:border-[#DC143C] text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 transition-colors"
+                  className="min-h-[44px] px-4 rounded-xl bg-zinc-900 dark:bg-white/[0.08] hover:bg-zinc-800 dark:hover:bg-white/[0.14] border border-zinc-300 dark:border-white/[0.12] text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 transition-colors whitespace-nowrap"
                 >
-                  <span>View Players Roster</span>
+                  <span>Players Roster</span>
                   <ArrowUpRight className="w-3.5 h-3.5 text-[#DC143C]" />
                 </button>
               ) : (
                 <button
                   type="button"
                   onClick={() => setOnboardingModalOpen(true)}
-                  className="min-h-[44px] px-4 rounded-xl bg-[#27272A] hover:bg-[#323236] border border-[#3A3A3A] hover:border-[#DC143C] text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 transition-colors"
+                  className="min-h-[44px] px-4 rounded-xl bg-zinc-900 dark:bg-white/[0.08] hover:bg-zinc-800 dark:hover:bg-white/[0.14] border border-zinc-300 dark:border-white/[0.12] text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 transition-colors whitespace-nowrap"
                 >
                   <span>Verification Status</span>
                   <ArrowUpRight className="w-3.5 h-3.5 text-[#DC143C]" />

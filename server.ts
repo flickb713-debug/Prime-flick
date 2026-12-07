@@ -37,6 +37,14 @@ import {
   validateAttachmentMetadata,
   verifyCallerPermission,
 } from './server/moderationAi.ts';
+import {
+  StorageBackendError,
+  authorizeUserUpload,
+  deleteSupabaseObjectOwnedByUser,
+  normalizeStorageFolder,
+  probeSupabaseStorageStatus,
+  uploadValidatedBufferToSupabase,
+} from './server/supabaseStorage.ts';
 
 dotenv.config();
 
@@ -220,8 +228,11 @@ async function startServer() {
       res.setHeader('Vary', 'Origin');
       if (isAllowedCorsOrigin(origin, req)) {
         res.setHeader('Access-Control-Allow-Origin', origin.trim().replace(/\/+$/, ''));
-        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+        res.setHeader(
+          'Access-Control-Allow-Headers',
+          'Content-Type, Authorization, X-PF-Folder, X-PF-File-Name, X-PF-Mime-Type, X-PF-Context-Id'
+        );
         if (req.method === 'OPTIONS') {
           res.status(204).end();
           return;
@@ -240,8 +251,78 @@ async function startServer() {
     next();
   });
 
+  app.get('/api/storage/status', async (_req: Request, res: Response) => {
+    const report = await probeSupabaseStorageStatus();
+    res.json(report);
+  });
+
+  app.post(
+    '/api/storage/upload',
+    express.raw({ limit: '16mb', type: () => true }),
+    async (req: Request, res: Response) => {
+      let tokenPayload: VerifiedTokenPayload;
+      try {
+        tokenPayload = await verifyFirebaseBearerToken(req.headers.authorization);
+      } catch (authErr) {
+        res.status(401).json({
+          success: false,
+          code: 'UNAUTHORIZED',
+          error: authErr instanceof Error ? authErr.message : 'Authentication required.',
+        });
+        return;
+      }
+
+      const bearerToken = req.headers.authorization!.slice('Bearer '.length).trim();
+
+      try {
+        const rawFolder = String(req.headers['x-pf-folder'] || req.query.folder || '');
+        const folder = normalizeStorageFolder(rawFolder);
+        const rawFileNameHeader = String(req.headers['x-pf-file-name'] || req.query.fileName || 'upload.bin');
+        let decodedFileName = rawFileNameHeader;
+        try {
+          decodedFileName = decodeURIComponent(rawFileNameHeader);
+        } catch {
+          decodedFileName = rawFileNameHeader;
+        }
+        const declaredMime = String(
+          req.headers['x-pf-mime-type'] || req.headers['content-type'] || 'application/octet-stream'
+        )
+          .split(';')[0]
+          .trim();
+        const contextId = String(req.headers['x-pf-context-id'] || req.query.contextId || 'media');
+
+        await authorizeUserUpload({
+          bearerToken,
+          uid: tokenPayload.sub,
+          email: tokenPayload.email,
+          folder,
+        });
+
+        const bodyBuf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+        const uploaded = await uploadValidatedBufferToSupabase({
+          uid: tokenPayload.sub,
+          folder,
+          contextId,
+          fileName: decodedFileName,
+          declaredMime,
+          buffer: bodyBuf,
+        });
+
+        res.json({ success: true, ...uploaded });
+      } catch (err) {
+        const status = err instanceof StorageBackendError ? err.statusCode : 400;
+        const code = err instanceof StorageBackendError ? err.code : 'UPLOAD_FAILED';
+        res.status(status).json({
+          success: false,
+          code,
+          error: err instanceof Error ? err.message : 'File upload failed.',
+        });
+      }
+    }
+  );
+
   app.use(express.json({ limit: '10mb' }));
-  app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
+  app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
     if (
       err &&
       typeof err === 'object' &&
@@ -249,15 +330,55 @@ async function startServer() {
     ) {
       res.status(413).json({
         success: false,
-        error: 'Uploaded image exceeds the maximum request limit (4 MB image max).',
+        code: 'FILE_TOO_LARGE',
+        error: req.path.startsWith('/api/storage/upload')
+          ? 'Uploaded file exceeds the maximum backend size limit (15 MB max).'
+          : 'Uploaded image exceeds the maximum request limit (4 MB image max).',
       });
       return;
     }
     next(err);
   });
 
+  app.delete('/api/storage/object', async (req: Request, res: Response) => {
+    let tokenPayload: VerifiedTokenPayload;
+    try {
+      tokenPayload = await verifyFirebaseBearerToken(req.headers.authorization);
+    } catch (authErr) {
+      res.status(401).json({
+        success: false,
+        error: authErr instanceof Error ? authErr.message : 'Authentication required.',
+      });
+      return;
+    }
+
+    try {
+      const objectPath = String(req.query.path || (req.body as { path?: string } | undefined)?.path || '');
+      await deleteSupabaseObjectOwnedByUser({
+        uid: tokenPayload.sub,
+        email: tokenPayload.email,
+        objectPath,
+      });
+      res.json({ success: true });
+    } catch (err) {
+      const status = err instanceof StorageBackendError ? err.statusCode : 400;
+      res.status(status).json({
+        success: false,
+        error: err instanceof Error ? err.message : 'Failed to delete storage object.',
+      });
+    }
+  });
+
   app.get('/api/health', (_req: Request, res: Response) => {
-    res.json({ ok: true, guildId: GUILD_ID, hasGroqKey: Boolean(process.env.GROQ_API_KEY?.trim()) });
+    res.json({
+      ok: true,
+      guildId: GUILD_ID,
+      hasGroqKey: Boolean(process.env.GROQ_API_KEY?.trim()),
+      storageProvider: 'supabase',
+      hasSupabaseStorage: Boolean(
+        process.env.SUPABASE_URL?.trim() && process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()
+      ),
+    });
   });
 
   // Groq AI Profile Screenshot Analysis endpoint (GROQ ONLY)

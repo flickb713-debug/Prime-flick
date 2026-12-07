@@ -82,7 +82,7 @@ function renderMessageTextWithMentions(text: string, mentions: ChatMentionTarget
           return (
             <span
               key={idx}
-              className="px-1 py-0.5 rounded bg-[#DC143C]/20 text-[#ff5a79] font-semibold"
+              className="px-1 py-0.5 rounded bg-[#DC143C]/18 text-[#DC143C] dark:text-[#ff6b86] font-semibold"
             >
               {part}
             </span>
@@ -125,6 +125,7 @@ export function GroupChatPage() {
   const [draftText, setDraftText] = useState('');
   const [sending, setSending] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const uploadAbortRef = useRef<AbortController | null>(null);
   const [pendingMedia, setPendingMedia] = useState<{
     file: File;
     kind: 'image' | 'video';
@@ -147,14 +148,12 @@ export function GroupChatPage() {
   const [showNotifDrawer, setShowNotifDrawer] = useState(false);
   const [lightboxImageUrl, setLightboxImageUrl] = useState<string | null>(null);
 
-  // Report Message Modal
   const [reportingMessage, setReportingMessage] = useState<GroupChatMessage | null>(null);
   const [reportReason, setReportReason] = useState<ChatMessageReportReason>('Spam');
   const [reportDetails, setReportDetails] = useState('');
   const [submittingReport, setSubmittingReport] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
-  // @Mention autocomplete
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
   const [selectedMentions, setSelectedMentions] = useState<ChatMentionTarget[]>([]);
 
@@ -181,7 +180,6 @@ export function GroupChatPage() {
   const canPin = isOwner || (permissions.moderateChat && chatSettings.allowModeratorsPin);
   const canDeleteAny = isOwner || (permissions.moderateChat && chatSettings.allowModeratorsDelete);
 
-  // Subscribe to messages, settings, self restrictions, and live presence
   useEffect(() => {
     if (!authReady || !user || !user.emailVerified) {
       setLoadingMessages(false);
@@ -227,7 +225,6 @@ export function GroupChatPage() {
     };
   }, [authReady, user, messageLimit]);
 
-  // Real presence heartbeat every 30s while in PRIME FLICK CHAT
   useEffect(() => {
     if (!authReady || !user || !user.emailVerified) return;
     void heartbeatChatPresence({ displayName: myDisplayName, avatarUrl: myAvatarUrl });
@@ -242,18 +239,18 @@ export function GroupChatPage() {
     };
   }, [authReady, user, myDisplayName, myAvatarUrl]);
 
-  // Scroll to bottom smoothly when new messages arrive
   useEffect(() => {
     if (messages.length > prevCountRef.current) {
-      messagesEndRef.current?.scrollIntoView({ behavior: prevCountRef.current === 0 ? 'auto' : 'smooth' });
+      messagesEndRef.current?.scrollIntoView({
+        behavior: prevCountRef.current === 0 ? 'auto' : 'smooth',
+      });
     }
     prevCountRef.current = messages.length;
   }, [messages.length]);
 
   const nowMs = Date.now();
   const onlineMembers = useMemo(
-    () =>
-      presenceList.filter((p) => nowMs - (p.lastSeenAtMs || 0) <= PRESENCE_ACTIVE_WINDOW_MS),
+    () => presenceList.filter((p) => nowMs - (p.lastSeenAtMs || 0) <= PRESENCE_ACTIVE_WINDOW_MS),
     [presenceList, nowMs]
   );
 
@@ -275,7 +272,6 @@ export function GroupChatPage() {
   const isDisabledGlobally = !chatSettings.chatEnabled && !isOwner;
   const cannotSend = isMutedNow || isBannedNow || isDisabledGlobally;
 
-  // Mention candidates built from active roster + online presence + recent chat senders with valid UIDs
   const mentionCandidates = useMemo(() => {
     const byUid = new Map<string, ChatMentionTarget>();
     for (const p of onlineMembers) {
@@ -377,16 +373,19 @@ export function GroupChatPage() {
       return;
     }
 
-    // Check blocked words clearly before sending if configured
     if (!isOwner && chatSettings.blockedWords.length > 0 && clean) {
       const lower = clean.toLowerCase();
-      const hit = chatSettings.blockedWords.find((w) => w.trim() && lower.includes(w.trim().toLowerCase()));
+      const hit = chatSettings.blockedWords.find(
+        (w) => w.trim() && lower.includes(w.trim().toLowerCase())
+      );
       if (hit) {
         setChatError(`Message contains a blocked term ("${hit}"). Please edit your message.`);
         return;
       }
     }
 
+    const controller = new AbortController();
+    uploadAbortRef.current = controller;
     setSending(true);
     setChatError(null);
     const messageId = `msg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -401,6 +400,7 @@ export function GroupChatPage() {
         const uploaded = await uploadChatMediaFile({
           file: pendingMedia.file,
           messageId,
+          signal: controller.signal,
           onProgress: (pct) => setUploadProgress(pct),
         });
         attachmentUrl = uploaded.url;
@@ -440,6 +440,7 @@ export function GroupChatPage() {
     } catch (err) {
       setChatError(err instanceof Error ? err.message : 'Could not send message.');
     } finally {
+      uploadAbortRef.current = null;
       setSending(false);
       setUploadProgress(null);
     }
@@ -501,9 +502,13 @@ export function GroupChatPage() {
       await updateMyChatPreferences({
         displayName: myDisplayName,
         mentionsMuted:
-          key === 'mentionsMuted' ? !(myChatSetting?.mentionsMuted ?? false) : Boolean(myChatSetting?.mentionsMuted),
+          key === 'mentionsMuted'
+            ? !(myChatSetting?.mentionsMuted ?? false)
+            : Boolean(myChatSetting?.mentionsMuted),
         compactMode:
-          key === 'compactMode' ? !(myChatSetting?.compactMode ?? false) : Boolean(myChatSetting?.compactMode),
+          key === 'compactMode'
+            ? !(myChatSetting?.compactMode ?? false)
+            : Boolean(myChatSetting?.compactMode),
         existing: myChatSetting,
       });
     } catch (err) {
@@ -513,10 +518,12 @@ export function GroupChatPage() {
 
   if (!user) {
     return (
-      <div className="rounded-2xl bg-zinc-50 dark:bg-[#303030] border border-zinc-200 dark:border-[#3A3A3A] p-8 text-center space-y-4">
+      <div className="rounded-2xl bg-white dark:bg-[#121218] border border-zinc-200 dark:border-white/[0.08] p-10 text-center space-y-4">
         <PrimeFlickEmblem size={48} customUrl={siteConfig.branding.logoUrl || null} className="mx-auto" />
-        <h1 className="text-2xl font-bold text-zinc-900 dark:text-white">PRIME FLICK CHAT</h1>
-        <p className="text-sm text-zinc-600 dark:text-[#A1A1AA] max-w-md mx-auto">
+        <h1 className="font-display text-2xl font-bold text-zinc-950 dark:text-white">
+          PRIME FLICK CHAT
+        </h1>
+        <p className="text-sm text-zinc-600 dark:text-zinc-400 max-w-md mx-auto">
           Join the real-time guild squad chat, share clips and screenshots, mention teammates, and stay updated.
         </p>
         <button
@@ -534,17 +541,17 @@ export function GroupChatPage() {
   }
 
   return (
-    <div className="flex flex-col h-[calc(100vh-8.5rem)] min-h-[540px] rounded-2xl bg-zinc-50 dark:bg-[#171717] border border-zinc-200 dark:border-[#3A3A3A] overflow-hidden relative">
-      {/* Header */}
-      <div className="px-4 py-3 bg-white dark:bg-[#212121] border-b border-zinc-200 dark:border-[#3A3A3A] flex flex-wrap items-center justify-between gap-3">
+    <div className="flex flex-col h-[calc(100dvh-9.5rem)] min-h-[500px] rounded-2xl bg-white dark:bg-[#0E0E14] border border-zinc-200/90 dark:border-white/[0.09] overflow-hidden relative shadow-lg">
+      {/* Chat Room Header */}
+      <div className="px-4 py-3 bg-slate-50/90 dark:bg-[#121218] border-b border-zinc-200/90 dark:border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
           <PrimeFlickEmblem size={32} customUrl={siteConfig.branding.logoUrl || null} />
           <div className="min-w-0">
-            <h1 className="text-sm sm:text-base font-bold tracking-tight text-zinc-900 dark:text-white truncate">
+            <h1 className="font-display text-sm sm:text-base font-bold tracking-tight text-zinc-950 dark:text-white truncate">
               PRIME FLICK CHAT
             </h1>
-            <p className="text-[11px] text-zinc-500 dark:text-[#A1A1AA] truncate">
-              Real-time guild & squad room
+            <p className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
+              Real-time squad &amp; guild communications
             </p>
           </div>
         </div>
@@ -557,12 +564,15 @@ export function GroupChatPage() {
               setShowNotifDrawer(false);
               setShowSettingsDrawer(false);
             }}
-            className="min-h-[40px] px-3 py-1.5 rounded-xl bg-zinc-100 dark:bg-[#303030] border border-zinc-200 dark:border-[#3A3A3A] text-xs font-semibold text-zinc-800 dark:text-zinc-100 inline-flex items-center gap-1.5 cursor-pointer"
+            className={`min-h-[40px] px-3 py-1.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+              showOnlineDrawer
+                ? 'bg-[#DC143C]/12 border-[#DC143C]/45 text-zinc-950 dark:text-white'
+                : 'bg-white dark:bg-white/[0.05] border-zinc-200 dark:border-white/[0.09] text-zinc-800 dark:text-zinc-200 hover:border-[#DC143C]/50'
+            }`}
           >
-            <span className="w-2 h-2 rounded-full bg-emerald-400" />
-            <Users className="w-3.5 h-3.5" />
+            <Users className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
             <span className="font-mono-tabular">{onlineMembers.length}</span>
-            <span className="hidden sm:inline">Online Members</span>
+            <span className="hidden sm:inline">Online</span>
           </button>
 
           <button
@@ -573,7 +583,11 @@ export function GroupChatPage() {
               setShowSettingsDrawer(false);
             }}
             aria-label="Notifications"
-            className="relative min-w-[40px] min-h-[40px] rounded-xl bg-zinc-100 dark:bg-[#303030] border border-zinc-200 dark:border-[#3A3A3A] flex items-center justify-center text-zinc-700 dark:text-zinc-200 cursor-pointer"
+            className={`relative min-w-[40px] min-h-[40px] rounded-xl border flex items-center justify-center cursor-pointer transition-colors ${
+              showNotifDrawer
+                ? 'bg-[#DC143C]/12 border-[#DC143C]/45 text-zinc-950 dark:text-white'
+                : 'bg-white dark:bg-white/[0.05] border-zinc-200 dark:border-white/[0.09] text-zinc-700 dark:text-zinc-200 hover:border-[#DC143C]/50'
+            }`}
           >
             <Bell className="w-4 h-4" />
             {unreadNotificationsCount > 0 && (
@@ -591,35 +605,43 @@ export function GroupChatPage() {
               setShowNotifDrawer(false);
             }}
             aria-label="Chat Settings"
-            className="min-h-[40px] px-3 py-1.5 rounded-xl bg-zinc-100 dark:bg-[#303030] border border-zinc-200 dark:border-[#3A3A3A] text-xs font-semibold text-zinc-700 dark:text-zinc-200 inline-flex items-center gap-1.5 cursor-pointer"
+            className={`min-h-[40px] px-3 py-1.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+              showSettingsDrawer
+                ? 'bg-[#DC143C]/12 border-[#DC143C]/45 text-zinc-950 dark:text-white'
+                : 'bg-white dark:bg-white/[0.05] border-zinc-200 dark:border-white/[0.09] text-zinc-700 dark:text-zinc-200 hover:border-[#DC143C]/50'
+            }`}
           >
             <Settings className="w-4 h-4" />
-            <span className="hidden sm:inline">Chat Settings</span>
+            <span className="hidden sm:inline">Options</span>
           </button>
         </div>
       </div>
 
-      {/* Drawers: Online Members / Notifications / Chat Settings */}
+      {/* Collapsible Drawers */}
       {showOnlineDrawer && (
-        <div className="px-4 py-3 bg-zinc-100 dark:bg-[#212121] border-b border-zinc-200 dark:border-[#3A3A3A] max-h-48 overflow-y-auto">
+        <div className="px-4 py-3 bg-slate-100/90 dark:bg-[#14141B] border-b border-zinc-200 dark:border-white/[0.08] max-h-48 overflow-y-auto">
           <div className="flex items-center justify-between mb-2">
-            <span className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-[#A1A1AA]">
+            <span className="text-[11px] font-mono-tabular font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
               Active in Chat ({onlineMembers.length})
             </span>
-            <button type="button" onClick={() => setShowOnlineDrawer(false)} className="text-xs text-zinc-400 hover:text-white cursor-pointer">
+            <button
+              type="button"
+              onClick={() => setShowOnlineDrawer(false)}
+              className="text-zinc-500 hover:text-zinc-950 dark:hover:text-white cursor-pointer"
+            >
               <X className="w-4 h-4" />
             </button>
           </div>
           {onlineMembers.length === 0 ? (
-            <p className="text-xs text-zinc-500">Connecting presence...</p>
+            <p className="text-xs text-zinc-500 dark:text-zinc-400">Connecting presence...</p>
           ) : (
             <div className="flex flex-wrap gap-2">
               {onlineMembers.map((p) => (
                 <div
                   key={p.uid}
-                  className="px-2.5 py-1.5 rounded-xl bg-white dark:bg-[#303030] border border-zinc-200 dark:border-[#3A3A3A] flex items-center gap-2 text-xs text-zinc-900 dark:text-white"
+                  className="px-2.5 py-1.5 rounded-xl bg-white dark:bg-white/[0.05] border border-zinc-200 dark:border-white/[0.08] flex items-center gap-2 text-xs text-zinc-900 dark:text-white"
                 >
-                  <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
                   <span>{p.displayName}</span>
                 </div>
               ))}
@@ -629,9 +651,9 @@ export function GroupChatPage() {
       )}
 
       {showNotifDrawer && (
-        <div className="px-4 py-3 bg-zinc-100 dark:bg-[#212121] border-b border-zinc-200 dark:border-[#3A3A3A] max-h-64 overflow-y-auto space-y-2">
+        <div className="px-4 py-3 bg-slate-100/90 dark:bg-[#14141B] border-b border-zinc-200 dark:border-white/[0.08] max-h-64 overflow-y-auto space-y-2">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-[#A1A1AA]">
+            <span className="text-[11px] font-mono-tabular font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
               Notifications ({myNotifications.length})
             </span>
             <div className="flex items-center gap-3">
@@ -644,13 +666,19 @@ export function GroupChatPage() {
                   Mark all read
                 </button>
               )}
-              <button type="button" onClick={() => setShowNotifDrawer(false)} className="text-zinc-400 hover:text-white cursor-pointer">
+              <button
+                type="button"
+                onClick={() => setShowNotifDrawer(false)}
+                className="text-zinc-500 hover:text-zinc-950 dark:hover:text-white cursor-pointer"
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>
           </div>
           {myNotifications.length === 0 ? (
-            <p className="text-xs text-zinc-500">No @mentions or report reply notifications yet.</p>
+            <p className="text-xs text-zinc-500 dark:text-zinc-400">
+              No @mentions or report reply notifications yet.
+            </p>
           ) : (
             myNotifications.slice(0, 15).map((n) => (
               <div
@@ -661,13 +689,15 @@ export function GroupChatPage() {
                 }}
                 className={`p-2.5 rounded-xl border text-xs cursor-pointer transition-colors ${
                   n.read
-                    ? 'bg-white/60 dark:bg-[#303030]/60 border-zinc-200 dark:border-[#3A3A3A] text-zinc-500'
-                    : 'bg-white dark:bg-[#303030] border-[#DC143C]/50 text-zinc-900 dark:text-white'
+                    ? 'bg-white/60 dark:bg-white/[0.03] border-zinc-200 dark:border-white/[0.06] text-zinc-500 dark:text-zinc-400'
+                    : 'bg-white dark:bg-white/[0.07] border-[#DC143C]/45 text-zinc-950 dark:text-white'
                 }`}
               >
                 <div className="flex items-center justify-between gap-2 font-semibold">
                   <span>{n.title}</span>
-                  <span className="text-[10px] text-zinc-400">{formatTimestampLabel(n.createdAt)}</span>
+                  <span className="text-[10px] font-mono-tabular text-zinc-400">
+                    {formatTimestampLabel(n.createdAt)}
+                  </span>
                 </div>
                 <p className="mt-0.5 text-zinc-600 dark:text-zinc-300 line-clamp-2">{n.body}</p>
               </div>
@@ -677,31 +707,35 @@ export function GroupChatPage() {
       )}
 
       {showSettingsDrawer && (
-        <div className="px-4 py-3 bg-zinc-100 dark:bg-[#212121] border-b border-zinc-200 dark:border-[#3A3A3A] space-y-2.5">
+        <div className="px-4 py-3 bg-slate-100/90 dark:bg-[#14141B] border-b border-zinc-200 dark:border-white/[0.08] space-y-2.5">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-[#A1A1AA]">
+            <span className="text-[11px] font-mono-tabular font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
               Chat Preferences
             </span>
-            <button type="button" onClick={() => setShowSettingsDrawer(false)} className="text-zinc-400 hover:text-white cursor-pointer">
+            <button
+              type="button"
+              onClick={() => setShowSettingsDrawer(false)}
+              className="text-zinc-500 hover:text-zinc-950 dark:hover:text-white cursor-pointer"
+            >
               <X className="w-4 h-4" />
             </button>
           </div>
-          <div className="flex flex-wrap gap-3">
-            <label className="inline-flex items-center gap-2 text-xs text-zinc-800 dark:text-zinc-200 cursor-pointer">
+          <div className="flex flex-wrap items-center gap-4">
+            <label className="inline-flex items-center gap-2 text-xs text-zinc-800 dark:text-zinc-200 cursor-pointer min-h-[36px]">
               <input
                 type="checkbox"
                 checked={Boolean(myChatSetting?.mentionsMuted)}
                 onChange={() => void handleTogglePref('mentionsMuted')}
-                className="accent-[#DC143C]"
+                className="accent-[#DC143C] w-4 h-4 rounded"
               />
               <span>Mute @mention alerts</span>
             </label>
-            <label className="inline-flex items-center gap-2 text-xs text-zinc-800 dark:text-zinc-200 cursor-pointer">
+            <label className="inline-flex items-center gap-2 text-xs text-zinc-800 dark:text-zinc-200 cursor-pointer min-h-[36px]">
               <input
                 type="checkbox"
                 checked={Boolean(myChatSetting?.compactMode)}
                 onChange={() => void handleTogglePref('compactMode')}
-                className="accent-[#DC143C]"
+                className="accent-[#DC143C] w-4 h-4 rounded"
               />
               <span>Compact message spacing</span>
             </label>
@@ -720,11 +754,11 @@ export function GroupChatPage() {
 
       {/* Pinned Messages Banner */}
       {pinnedMessages.length > 0 && (
-        <div className="px-4 py-2 bg-[#DC143C]/10 border-b border-[#DC143C]/25 flex items-center justify-between gap-3">
+        <div className="px-4 py-2 bg-[#DC143C]/[0.08] dark:bg-[#DC143C]/[0.12] border-b border-[#DC143C]/25 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2 min-w-0 text-xs">
             <Pin className="w-3.5 h-3.5 shrink-0 text-[#DC143C]" />
             <span className="font-semibold text-[#DC143C] shrink-0">Pinned:</span>
-            <span className="truncate text-zinc-900 dark:text-white">
+            <span className="truncate text-zinc-900 dark:text-zinc-100">
               <strong>{pinnedMessages[pinnedMessages.length - 1].senderName}:</strong>{' '}
               {pinnedMessages[pinnedMessages.length - 1].text || '[Media]'}
             </span>
@@ -743,25 +777,25 @@ export function GroupChatPage() {
 
       {/* Welcome Banner / Toast */}
       {chatSettings.welcomeBanner && (
-        <div className="px-4 py-1.5 bg-zinc-200/50 dark:bg-[#212121]/70 border-b border-zinc-200 dark:border-[#3A3A3A] text-[11px] text-zinc-600 dark:text-[#A1A1AA] truncate">
+        <div className="px-4 py-1.5 bg-slate-100/70 dark:bg-white/[0.03] border-b border-zinc-200 dark:border-white/[0.06] text-[11px] text-zinc-600 dark:text-zinc-400 truncate">
           {chatSettings.welcomeBanner}
         </div>
       )}
       {toastMsg && (
-        <div className="px-4 py-2 bg-emerald-500/15 border-b border-emerald-500/30 text-xs text-emerald-400 flex items-center gap-2">
-          <Check className="w-3.5 h-3.5" />
+        <div className="px-4 py-2 bg-emerald-500/12 border-b border-emerald-500/30 text-xs text-emerald-700 dark:text-emerald-300 flex items-center gap-2">
+          <Check className="w-3.5 h-3.5 shrink-0" />
           <span>{toastMsg}</span>
         </div>
       )}
 
       {/* Message Feed */}
-      <div className="flex-1 overflow-y-auto px-3 sm:px-5 py-4 space-y-3">
+      <div className="flex-1 overflow-y-auto px-3.5 sm:px-5 py-4 space-y-3.5 bg-slate-50/40 dark:bg-[#09090D]/60">
         {messages.length >= messageLimit && (
           <div className="text-center pb-2">
             <button
               type="button"
               onClick={() => setMessageLimit((n) => n + 40)}
-              className="px-3.5 py-1.5 rounded-xl bg-zinc-200 dark:bg-[#303030] text-xs font-semibold text-zinc-700 dark:text-zinc-200 hover:border-[#DC143C] border border-transparent inline-flex items-center gap-1 cursor-pointer"
+              className="min-h-[38px] px-4 py-1.5 rounded-xl bg-white dark:bg-[#14141C] border border-zinc-200 dark:border-white/[0.09] text-xs font-semibold text-zinc-700 dark:text-zinc-200 hover:border-[#DC143C] inline-flex items-center gap-1.5 cursor-pointer"
             >
               <ChevronDown className="w-3.5 h-3.5" />
               <span>Load older messages</span>
@@ -770,14 +804,16 @@ export function GroupChatPage() {
         )}
 
         {loadingMessages ? (
-          <div className="py-16 flex items-center justify-center gap-2 text-sm text-zinc-500 dark:text-[#A1A1AA]">
+          <div className="py-16 flex items-center justify-center gap-2 text-sm text-zinc-500 dark:text-zinc-400">
             <Loader2 className="w-4 h-4 animate-spin" style={{ color: accent }} />
             <span>Loading chat messages...</span>
           </div>
         ) : messages.length === 0 ? (
           <div className="py-16 text-center space-y-1.5">
-            <p className="text-sm font-semibold text-zinc-900 dark:text-white">No messages yet</p>
-            <p className="text-xs text-zinc-500 dark:text-[#A1A1AA]">
+            <p className="font-display text-base font-bold text-zinc-950 dark:text-white">
+              No messages yet
+            </p>
+            <p className="text-xs text-zinc-500 dark:text-zinc-400">
               Start the conversation with your PRIME FLICK squad!
             </p>
           </div>
@@ -794,7 +830,7 @@ export function GroupChatPage() {
             return (
               <div
                 key={msg.id}
-                className={`flex gap-2.5 ${isOwn ? 'flex-row-reverse' : 'flex-row'} ${
+                className={`group flex gap-2.5 ${isOwn ? 'flex-row-reverse' : 'flex-row'} ${
                   myChatSetting?.compactMode ? 'py-0.5' : 'py-1'
                 }`}
               >
@@ -803,31 +839,42 @@ export function GroupChatPage() {
                     src={avatarSrc}
                     alt={msg.senderName}
                     referrerPolicy="no-referrer"
-                    className="w-8 h-8 aspect-square rounded-xl object-contain object-center shrink-0 border border-zinc-300 dark:border-[#3A3A3A] bg-black"
+                    className="w-8 h-8 aspect-square rounded-xl object-contain object-center shrink-0 border border-zinc-200 dark:border-white/[0.1] bg-black p-0.5 mt-0.5"
                   />
                 ) : (
-                  <div className="w-8 h-8 rounded-xl bg-zinc-200 dark:bg-[#303030] border border-zinc-300 dark:border-[#3A3A3A] flex items-center justify-center shrink-0">
+                  <div className="w-8 h-8 rounded-xl bg-white dark:bg-[#171720] border border-zinc-200 dark:border-white/[0.1] flex items-center justify-center shrink-0 mt-0.5">
                     <PrimeFlickEmblem size={18} customUrl={siteConfig.branding.logoUrl || null} />
                   </div>
                 )}
 
-                <div className={`max-w-[82%] sm:max-w-[70%] space-y-1 ${isOwn ? 'items-end' : 'items-start'} flex flex-col`}>
-                  <div className={`flex flex-wrap items-center gap-1.5 text-[11px] ${isOwn ? 'flex-row-reverse' : ''}`}>
-                    <span className="font-bold text-zinc-900 dark:text-white">{msg.senderName}</span>
+                <div
+                  className={`max-w-[84%] sm:max-w-[72%] space-y-1 ${
+                    isOwn ? 'items-end' : 'items-start'
+                  } flex flex-col`}
+                >
+                  {/* Clean Unboxed Metadata Line */}
+                  <div
+                    className={`flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] ${
+                      isOwn ? 'flex-row-reverse' : ''
+                    }`}
+                  >
+                    <span className="font-bold text-zinc-950 dark:text-white">
+                      {msg.senderName}
+                    </span>
                     <span
-                      className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                      className={
                         msg.senderRole === 'Owner'
-                          ? 'bg-[#DC143C] text-white'
-                          : 'bg-zinc-200 dark:bg-[#303030] text-zinc-700 dark:text-zinc-300'
-                      }`}
+                          ? 'font-semibold text-[#DC143C]'
+                          : 'text-zinc-500 dark:text-zinc-400'
+                      }
                     >
                       {msg.senderRole}
                     </span>
-                    <span className="text-zinc-400 font-mono-tabular">
+                    <span className="text-zinc-400 dark:text-zinc-500 font-mono-tabular">
                       {formatTimestampLabel(msg.createdAt || msg.createdAtMs)}
                     </span>
                     {msg.edited && !msg.deleted && (
-                      <span className="text-[10px] italic text-zinc-400">(edited)</span>
+                      <span className="text-[10px] italic text-zinc-400">edited</span>
                     )}
                     {msg.pinned && !msg.deleted && (
                       <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-[#DC143C]">
@@ -836,19 +883,23 @@ export function GroupChatPage() {
                     )}
                   </div>
 
+                  {/* Message Bubble */}
                   <div
-                    className={`rounded-2xl px-3.5 py-2.5 text-sm border ${
+                    className={`rounded-2xl px-3.5 py-2.5 text-sm border shadow-xs ${
                       msg.deleted
-                        ? 'bg-zinc-200/50 dark:bg-[#212121] border-zinc-300 dark:border-[#3A3A3A] italic text-zinc-500'
+                        ? 'bg-zinc-200/60 dark:bg-white/[0.03] border-zinc-300 dark:border-white/[0.07] italic text-zinc-500'
                         : isOwn
-                          ? 'bg-[#DC143C]/15 dark:bg-[#DC143C]/20 border-[#DC143C]/40 text-zinc-900 dark:text-white'
-                          : 'bg-white dark:bg-[#303030] border-zinc-200 dark:border-[#3A3A3A] text-zinc-900 dark:text-white'
+                          ? 'bg-[#DC143C]/[0.1] dark:bg-[#DC143C]/[0.18] border-[#DC143C]/30 text-zinc-950 dark:text-white'
+                          : 'bg-white dark:bg-[#14141C] border-zinc-200/90 dark:border-white/[0.08] text-zinc-950 dark:text-white'
                     }`}
                   >
                     {msg.replyToSnippet && !msg.deleted && (
-                      <div className="mb-2 pl-2.5 border-l-2 border-[#DC143C] text-xs text-zinc-500 dark:text-zinc-300">
-                        <div className="font-semibold">{msg.replyToSenderName}</div>
-                        <div className="truncate max-w-[240px]">{msg.replyToSnippet}</div>
+                      <div className="mb-2 px-2.5 py-1.5 rounded-xl bg-black/[0.04] dark:bg-white/[0.05] border border-zinc-200/80 dark:border-white/[0.08] text-xs text-zinc-600 dark:text-zinc-300">
+                        <div className="font-semibold text-[#DC143C] flex items-center gap-1">
+                          <Reply className="w-3 h-3" />
+                          <span>{msg.replyToSenderName}</span>
+                        </div>
+                        <div className="truncate max-w-[240px] opacity-85">{msg.replyToSnippet}</div>
                       </div>
                     )}
 
@@ -858,20 +909,20 @@ export function GroupChatPage() {
                           type="text"
                           value={editDraft}
                           onChange={(e) => setEditDraft(e.target.value)}
-                          className="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#212121] border border-zinc-300 dark:border-[#3A3A3A] text-sm"
+                          className="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-[#0D0D13] border border-zinc-300 dark:border-white/[0.12] text-sm text-zinc-950 dark:text-white focus:outline-none focus:border-[#DC143C]"
                         />
                         <div className="flex justify-end gap-2 text-xs">
                           <button
                             type="button"
                             onClick={() => setEditingMessageId(null)}
-                            className="px-2.5 py-1 rounded bg-zinc-700 text-white cursor-pointer"
+                            className="px-2.5 py-1 rounded-lg bg-zinc-200 dark:bg-white/[0.08] text-zinc-800 dark:text-zinc-200 cursor-pointer"
                           >
                             Cancel
                           </button>
                           <button
                             type="button"
                             onClick={() => void handleSaveEdit(msg.id)}
-                            className="px-2.5 py-1 rounded bg-[#DC143C] text-white cursor-pointer"
+                            className="px-2.5 py-1 rounded-lg bg-[#DC143C] text-white cursor-pointer"
                           >
                             Save
                           </button>
@@ -889,23 +940,23 @@ export function GroupChatPage() {
                             src={msg.attachmentUrl}
                             alt={msg.attachmentName || 'Chat attachment'}
                             onClick={() => setLightboxImageUrl(msg.attachmentUrl)}
-                            className="mt-2 max-h-64 rounded-xl object-cover border border-black/30 cursor-pointer"
+                            className="mt-2 max-h-64 rounded-xl object-cover border border-black/20 dark:border-white/[0.1] cursor-pointer hover:opacity-95 transition-opacity"
                           />
                         )}
                         {!msg.deleted && msg.attachmentUrl && msg.attachmentType === 'video' && (
                           <video
                             src={msg.attachmentUrl}
                             controls
-                            className="mt-2 max-h-64 w-full rounded-xl bg-black border border-black/30"
+                            className="mt-2 max-h-64 w-full rounded-xl bg-black border border-black/20 dark:border-white/[0.1]"
                           />
                         )}
                       </>
                     )}
                   </div>
 
-                  {/* Message Quick Actions */}
+                  {/* Action Row */}
                   {!msg.deleted && (
-                    <div className="flex flex-wrap items-center gap-1 text-[11px] text-zinc-500 dark:text-[#A1A1AA]">
+                    <div className="flex flex-wrap items-center gap-1 text-[11px] text-zinc-500 dark:text-zinc-400">
                       <button
                         type="button"
                         onClick={() =>
@@ -915,7 +966,7 @@ export function GroupChatPage() {
                             snippet: msg.text || '[Media attachment]',
                           })
                         }
-                        className="px-2 py-1 rounded-lg hover:bg-zinc-200 dark:hover:bg-[#303030] inline-flex items-center gap-1 cursor-pointer"
+                        className="px-2 py-1 rounded-lg hover:bg-zinc-200/70 dark:hover:bg-white/[0.06] hover:text-zinc-950 dark:hover:text-white inline-flex items-center gap-1 cursor-pointer transition-colors"
                       >
                         <Reply className="w-3 h-3" />
                         <span>Reply</span>
@@ -928,7 +979,7 @@ export function GroupChatPage() {
                             setEditingMessageId(msg.id);
                             setEditDraft(msg.text);
                           }}
-                          className="px-2 py-1 rounded-lg hover:bg-zinc-200 dark:hover:bg-[#303030] inline-flex items-center gap-1 cursor-pointer"
+                          className="px-2 py-1 rounded-lg hover:bg-zinc-200/70 dark:hover:bg-white/[0.06] hover:text-zinc-950 dark:hover:text-white inline-flex items-center gap-1 cursor-pointer transition-colors"
                         >
                           <Edit3 className="w-3 h-3" />
                           <span>Edit</span>
@@ -939,7 +990,7 @@ export function GroupChatPage() {
                         <button
                           type="button"
                           onClick={() => void handleTogglePin(msg)}
-                          className="px-2 py-1 rounded-lg hover:bg-zinc-200 dark:hover:bg-[#303030] inline-flex items-center gap-1 cursor-pointer"
+                          className="px-2 py-1 rounded-lg hover:bg-zinc-200/70 dark:hover:bg-white/[0.06] hover:text-zinc-950 dark:hover:text-white inline-flex items-center gap-1 cursor-pointer transition-colors"
                         >
                           {msg.pinned ? <PinOff className="w-3 h-3" /> : <Pin className="w-3 h-3" />}
                           <span>{msg.pinned ? 'Unpin' : 'Pin'}</span>
@@ -950,7 +1001,7 @@ export function GroupChatPage() {
                         <button
                           type="button"
                           onClick={() => void handleDeleteMsg(msg.id)}
-                          className="px-2 py-1 rounded-lg hover:bg-red-500/15 hover:text-red-400 inline-flex items-center gap-1 cursor-pointer"
+                          className="px-2 py-1 rounded-lg hover:bg-red-500/15 hover:text-[#DC143C] dark:hover:text-red-400 inline-flex items-center gap-1 cursor-pointer transition-colors"
                         >
                           <Trash2 className="w-3 h-3" />
                           <span>Delete</span>
@@ -965,7 +1016,7 @@ export function GroupChatPage() {
                             setReportReason('Spam');
                             setReportDetails('');
                           }}
-                          className="px-2 py-1 rounded-lg hover:bg-amber-500/15 hover:text-amber-400 inline-flex items-center gap-1 cursor-pointer"
+                          className="px-2 py-1 rounded-lg hover:bg-amber-500/15 hover:text-amber-600 dark:hover:text-amber-400 inline-flex items-center gap-1 cursor-pointer transition-colors"
                         >
                           <Flag className="w-3 h-3" />
                           <span>Report</span>
@@ -983,7 +1034,7 @@ export function GroupChatPage() {
 
       {/* Restrictions / Errors */}
       {cannotSend && (
-        <div className="px-4 py-2.5 bg-red-500/15 border-t border-red-500/30 text-xs text-red-300 flex items-center gap-2">
+        <div className="px-4 py-2.5 bg-red-500/12 border-t border-red-500/30 text-xs text-red-600 dark:text-red-300 flex items-center gap-2">
           {isBannedNow ? (
             <Lock className="w-4 h-4 shrink-0" />
           ) : (
@@ -1000,7 +1051,7 @@ export function GroupChatPage() {
       )}
 
       {chatError && (
-        <div className="px-4 py-2 bg-red-500/10 border-t border-red-500/30 text-xs text-red-400 flex items-center justify-between gap-2">
+        <div className="px-4 py-2 bg-red-500/10 border-t border-red-500/30 text-xs text-red-600 dark:text-red-400 flex items-center justify-between gap-2">
           <span className="flex items-center gap-1.5">
             <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
             <span>{chatError}</span>
@@ -1012,34 +1063,39 @@ export function GroupChatPage() {
       )}
 
       {/* Composer */}
-      <div className="p-3 bg-white dark:bg-[#212121] border-t border-zinc-200 dark:border-[#3A3A3A] space-y-2 relative">
-        {/* @Mention Autocomplete */}
+      <div className="p-3 bg-white dark:bg-[#121218] border-t border-zinc-200/90 dark:border-white/[0.08] space-y-2 relative">
         {mentionQuery !== null && filteredMentionSuggestions.length > 0 && (
-          <div className="rounded-xl bg-zinc-900 border border-[#3A3A3A] shadow-xl p-1.5 space-y-1 max-h-44 overflow-y-auto">
+          <div className="rounded-xl bg-white dark:bg-[#14141C] border border-zinc-200 dark:border-white/[0.1] shadow-xl p-1.5 space-y-1 max-h-44 overflow-y-auto">
             {filteredMentionSuggestions.map((cand) => (
               <button
                 key={cand.uid}
                 type="button"
                 onClick={() => insertMention(cand)}
-                className="w-full px-3 py-2 rounded-lg text-left text-xs text-white hover:bg-[#DC143C]/20 flex items-center justify-between cursor-pointer"
+                className="w-full px-3 py-2 rounded-lg text-left text-xs text-zinc-950 dark:text-white hover:bg-[#DC143C]/15 flex items-center justify-between cursor-pointer"
               >
                 <span className="font-semibold">@{cand.displayName}</span>
-                <span className="text-[10px] text-zinc-400">Mention</span>
+                <span className="text-[10px] font-mono-tabular text-zinc-400">Mention</span>
               </button>
             ))}
           </div>
         )}
 
-        {/* Reply Strip */}
+        {/* Reply Strip (clean card outline, zero border-l-2 cliché) */}
         {replyTo && (
-          <div className="px-3 py-2 rounded-xl bg-zinc-100 dark:bg-[#303030] border-l-2 border-[#DC143C] flex items-center justify-between gap-2 text-xs">
-            <div className="min-w-0">
-              <span className="font-semibold text-zinc-900 dark:text-white">
-                Replying to {replyTo.senderName}:
-              </span>{' '}
-              <span className="text-zinc-500 dark:text-[#A1A1AA] truncate">{replyTo.snippet}</span>
+          <div className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-white/[0.04] border border-zinc-200 dark:border-white/[0.08] flex items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 min-w-0">
+              <Reply className="w-3.5 h-3.5 text-[#DC143C] shrink-0" />
+              <span className="font-semibold text-zinc-950 dark:text-white shrink-0">
+                {replyTo.senderName}:
+              </span>
+              <span className="text-zinc-600 dark:text-zinc-400 truncate">{replyTo.snippet}</span>
             </div>
-            <button type="button" onClick={() => setReplyTo(null)} className="text-zinc-400 hover:text-white cursor-pointer">
+            <button
+              type="button"
+              onClick={() => setReplyTo(null)}
+              aria-label="Cancel reply"
+              className="text-zinc-400 hover:text-zinc-950 dark:hover:text-white cursor-pointer shrink-0"
+            >
               <X className="w-4 h-4" />
             </button>
           </div>
@@ -1047,45 +1103,61 @@ export function GroupChatPage() {
 
         {/* Pending Media Preview */}
         {pendingMedia && (
-          <div className="px-3 py-2.5 rounded-xl bg-zinc-100 dark:bg-[#303030] border border-zinc-200 dark:border-[#3A3A3A] space-y-2">
+          <div className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-white/[0.04] border border-zinc-200 dark:border-white/[0.08] space-y-2">
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">
                 {pendingMedia.kind === 'image' ? (
                   <img
                     src={pendingMedia.previewUrl}
                     alt="Attachment preview"
-                    className="w-14 h-14 rounded-lg object-cover border border-black/30 shrink-0"
+                    className="w-14 h-14 rounded-lg object-cover border border-black/20 dark:border-white/10 shrink-0"
                   />
                 ) : (
                   <video
                     src={pendingMedia.previewUrl}
                     controls
-                    className="w-24 h-14 rounded-lg object-cover bg-black border border-black/30 shrink-0"
+                    className="w-24 h-14 rounded-lg object-cover bg-black border border-black/20 dark:border-white/10 shrink-0"
                   />
                 )}
                 <div className="min-w-0 text-xs space-y-0.5">
-                  <div className="font-semibold text-zinc-900 dark:text-white truncate">
+                  <div className="font-semibold text-zinc-950 dark:text-white truncate">
                     {pendingMedia.file.name}
                   </div>
-                  <div className="font-mono-tabular text-[11px] text-zinc-500 dark:text-[#A1A1AA]">
+                  <div className="font-mono-tabular text-[11px] text-zinc-500 dark:text-zinc-400">
                     {uploadProgress !== null
                       ? `Uploading ${uploadProgress}%...`
-                      : `${pendingMedia.kind === 'image' ? 'Image' : 'Video'} · ${(pendingMedia.file.size / (1024 * 1024)).toFixed(2)} MB · Ready to send`}
+                      : `${pendingMedia.kind === 'image' ? 'Image' : 'Video'} · ${(pendingMedia.file.size / (1024 * 1024)).toFixed(2)} MB · Ready`}
                   </div>
                 </div>
               </div>
-              <button
-                type="button"
-                disabled={sending}
-                onClick={clearPendingMedia}
-                aria-label="Remove attachment"
-                className="min-w-[36px] min-h-[36px] rounded-lg flex items-center justify-center text-zinc-400 hover:text-red-400 cursor-pointer disabled:opacity-40"
-              >
-                <X className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                {sending && uploadProgress !== null && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (uploadAbortRef.current) {
+                        uploadAbortRef.current.abort();
+                        uploadAbortRef.current = null;
+                      }
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg bg-red-500/15 border border-red-500/35 text-[11px] font-semibold text-red-500 dark:text-red-300 hover:bg-red-500/25 cursor-pointer"
+                  >
+                    Cancel Upload
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={sending}
+                  onClick={clearPendingMedia}
+                  aria-label="Remove attachment"
+                  className="min-w-[36px] min-h-[36px] rounded-lg flex items-center justify-center text-zinc-400 hover:text-red-500 cursor-pointer disabled:opacity-40"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
             {uploadProgress !== null && (
-              <div className="w-full h-1.5 rounded-full bg-zinc-300 dark:bg-zinc-800 overflow-hidden">
+              <div className="w-full h-1.5 rounded-full bg-zinc-300 dark:bg-white/[0.1] overflow-hidden">
                 <div
                   className="h-full bg-[#DC143C] transition-all duration-150"
                   style={{ width: `${Math.min(100, Math.max(4, uploadProgress))}%` }}
@@ -1096,7 +1168,7 @@ export function GroupChatPage() {
         )}
 
         {showEmojiPicker && (
-          <div className="p-2 rounded-xl bg-zinc-100 dark:bg-[#303030] border border-zinc-200 dark:border-[#3A3A3A] flex flex-wrap gap-1.5">
+          <div className="p-2 rounded-xl bg-slate-100 dark:bg-[#16161E] border border-zinc-200 dark:border-white/[0.08] flex flex-wrap gap-1.5">
             {QUICK_EMOJIS.map((emoji) => (
               <button
                 key={emoji}
@@ -1105,7 +1177,7 @@ export function GroupChatPage() {
                   setDraftText((prev) => prev + emoji);
                   setShowEmojiPicker(false);
                 }}
-                className="min-w-[36px] min-h-[36px] rounded-lg hover:bg-zinc-200 dark:hover:bg-[#212121] text-lg cursor-pointer"
+                className="min-w-[38px] min-h-[38px] rounded-lg hover:bg-white dark:hover:bg-white/[0.08] text-lg cursor-pointer transition-colors"
               >
                 {emoji}
               </button>
@@ -1144,17 +1216,17 @@ export function GroupChatPage() {
                 setShowEmojiPicker(false);
               }}
               aria-label="Attach photo or video"
-              className="min-w-[44px] min-h-[44px] rounded-xl bg-zinc-100 dark:bg-[#303030] border border-zinc-200 dark:border-[#3A3A3A] flex items-center justify-center text-zinc-700 dark:text-zinc-200 hover:border-[#DC143C] disabled:opacity-40 cursor-pointer"
+              className="min-w-[44px] min-h-[44px] rounded-xl bg-slate-100 dark:bg-white/[0.05] border border-zinc-200 dark:border-white/[0.09] flex items-center justify-center text-zinc-700 dark:text-zinc-200 hover:border-[#DC143C] disabled:opacity-40 cursor-pointer transition-colors"
             >
               <Plus className="w-5 h-5" />
             </button>
 
             {showAttachMenu && (
-              <div className="absolute bottom-14 left-0 z-20 w-44 rounded-xl bg-zinc-900 border border-[#3A3A3A] shadow-xl p-1.5 space-y-1">
+              <div className="absolute bottom-14 left-0 z-20 w-48 rounded-xl bg-white dark:bg-[#14141C] border border-zinc-200 dark:border-white/[0.1] shadow-2xl p-1.5 space-y-1">
                 <button
                   type="button"
                   onClick={() => photoInputRef.current?.click()}
-                  className="w-full px-3 py-2.5 rounded-lg text-left text-xs text-white hover:bg-[#DC143C]/20 flex items-center gap-2 cursor-pointer"
+                  className="w-full px-3 py-2.5 rounded-lg text-left text-xs text-zinc-900 dark:text-white hover:bg-[#DC143C]/12 flex items-center gap-2 cursor-pointer"
                 >
                   <ImagePlus className="w-4 h-4 text-[#DC143C]" />
                   <span>Photo (max 4MB)</span>
@@ -1162,7 +1234,7 @@ export function GroupChatPage() {
                 <button
                   type="button"
                   onClick={() => videoInputRef.current?.click()}
-                  className="w-full px-3 py-2.5 rounded-lg text-left text-xs text-white hover:bg-[#DC143C]/20 flex items-center gap-2 cursor-pointer"
+                  className="w-full px-3 py-2.5 rounded-lg text-left text-xs text-zinc-900 dark:text-white hover:bg-[#DC143C]/12 flex items-center gap-2 cursor-pointer"
                 >
                   <Video className="w-4 h-4 text-[#DC143C]" />
                   <span>Video (max 15MB)</span>
@@ -1179,7 +1251,7 @@ export function GroupChatPage() {
               setShowAttachMenu(false);
             }}
             aria-label="Emoji picker"
-            className="min-w-[44px] min-h-[44px] rounded-xl bg-zinc-100 dark:bg-[#303030] border border-zinc-200 dark:border-[#3A3A3A] flex items-center justify-center text-zinc-700 dark:text-zinc-200 hover:border-[#DC143C] disabled:opacity-40 cursor-pointer"
+            className="min-w-[44px] min-h-[44px] rounded-xl bg-slate-100 dark:bg-white/[0.05] border border-zinc-200 dark:border-white/[0.09] flex items-center justify-center text-zinc-700 dark:text-zinc-200 hover:border-[#DC143C] disabled:opacity-40 cursor-pointer transition-colors"
           >
             <Smile className="w-5 h-5" />
           </button>
@@ -1190,8 +1262,12 @@ export function GroupChatPage() {
             disabled={cannotSend || sending}
             value={draftText}
             onChange={(e) => handleDraftChange(e.target.value)}
-            placeholder={cannotSend ? 'Messaging disabled' : 'Message PRIME FLICK Chat (type @ to mention)...'}
-            className="flex-1 min-h-[44px] px-3.5 py-2 rounded-xl bg-zinc-100 dark:bg-[#303030] border border-zinc-200 dark:border-[#3A3A3A] text-sm text-zinc-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#DC143C] disabled:opacity-50"
+            placeholder={
+              cannotSend
+                ? 'Messaging disabled'
+                : 'Message PRIME FLICK Chat (type @ to mention)...'
+            }
+            className="flex-1 min-h-[44px] px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-white/[0.05] border border-zinc-200 dark:border-white/[0.09] text-sm text-zinc-950 dark:text-white placeholder:text-zinc-400 focus:outline-none focus:border-[#DC143C] disabled:opacity-50"
           />
 
           <button
@@ -1199,7 +1275,7 @@ export function GroupChatPage() {
             disabled={cannotSend || sending || (!draftText.trim() && !pendingMedia)}
             style={{ backgroundColor: accent }}
             aria-label="Send message"
-            className="min-w-[44px] min-h-[44px] px-4 rounded-xl text-white flex items-center justify-center gap-1.5 font-semibold text-xs disabled:opacity-40 cursor-pointer shrink-0"
+            className="min-w-[44px] min-h-[44px] px-4 rounded-xl text-white flex items-center justify-center gap-1.5 font-semibold text-xs disabled:opacity-40 cursor-pointer shrink-0 transition-opacity"
           >
             {sending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
             <span className="hidden sm:inline">Send</span>
@@ -1209,36 +1285,40 @@ export function GroupChatPage() {
 
       {/* Report Message Modal */}
       {reportingMessage && (
-        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 pf-fade-enter">
           <form
             onSubmit={handleReportMessageSubmit}
-            className="w-full max-w-md rounded-2xl bg-zinc-900 border border-[#3A3A3A] p-6 space-y-4 text-white"
+            className="w-full max-w-md rounded-2xl bg-white dark:bg-[#121218] border border-zinc-200 dark:border-white/[0.1] p-6 space-y-4 text-zinc-950 dark:text-white shadow-2xl pf-modal-enter"
           >
             <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2 font-bold text-base">
+              <div className="flex items-center gap-2 font-display font-bold text-base">
                 <ShieldAlert className="w-5 h-5 text-[#DC143C]" />
                 <span>Report Chat Message</span>
               </div>
               <button
                 type="button"
                 onClick={() => setReportingMessage(null)}
-                className="text-zinc-400 hover:text-white cursor-pointer"
+                className="min-w-[36px] min-h-[36px] rounded-lg flex items-center justify-center text-zinc-400 hover:text-zinc-950 dark:hover:text-white cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <div className="rounded-xl bg-[#212121] border border-[#3A3A3A] p-3 text-xs text-zinc-300">
-              <div className="font-semibold text-white mb-1">{reportingMessage.senderName}</div>
+            <div className="rounded-xl bg-slate-100 dark:bg-white/[0.04] border border-zinc-200 dark:border-white/[0.08] p-3 text-xs text-zinc-600 dark:text-zinc-300">
+              <div className="font-semibold text-zinc-950 dark:text-white mb-1">
+                {reportingMessage.senderName}
+              </div>
               <div className="line-clamp-3">{reportingMessage.text || '[Media message]'}</div>
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-zinc-300 mb-1.5">Reason *</label>
+              <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300 mb-1.5">
+                Reason *
+              </label>
               <select
                 value={reportReason}
                 onChange={(e) => setReportReason(e.target.value as ChatMessageReportReason)}
-                className="w-full min-h-[44px] px-3 py-2 rounded-xl bg-[#212121] border border-[#3A3A3A] text-sm text-white"
+                className="w-full min-h-[44px] px-3 py-2 rounded-xl bg-white dark:bg-[#0D0D13] border border-zinc-200 dark:border-white/[0.1] text-sm text-zinc-950 dark:text-white"
               >
                 {CHAT_MESSAGE_REPORT_REASONS.map((r) => (
                   <option key={r} value={r}>
@@ -1249,7 +1329,7 @@ export function GroupChatPage() {
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-zinc-300 mb-1.5">
+              <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300 mb-1.5">
                 Additional Details (Optional)
               </label>
               <textarea
@@ -1258,7 +1338,7 @@ export function GroupChatPage() {
                 value={reportDetails}
                 onChange={(e) => setReportDetails(e.target.value)}
                 placeholder="Context for Owner / Moderator..."
-                className="w-full px-3 py-2 rounded-xl bg-[#212121] border border-[#3A3A3A] text-sm text-white"
+                className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#0D0D13] border border-zinc-200 dark:border-white/[0.1] text-sm text-zinc-950 dark:text-white"
               />
             </div>
 
@@ -1266,7 +1346,7 @@ export function GroupChatPage() {
               <button
                 type="button"
                 onClick={() => setReportingMessage(null)}
-                className="min-h-[42px] px-4 rounded-xl bg-[#303030] text-xs font-semibold cursor-pointer"
+                className="min-h-[42px] px-4 rounded-xl bg-slate-100 dark:bg-white/[0.08] text-xs font-semibold text-zinc-800 dark:text-zinc-200 cursor-pointer"
               >
                 Cancel
               </button>
@@ -1274,7 +1354,7 @@ export function GroupChatPage() {
                 type="submit"
                 disabled={submittingReport}
                 style={{ backgroundColor: accent }}
-                className="min-h-[42px] px-4 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                className="min-h-[42px] px-4 rounded-xl text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
               >
                 {submittingReport && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                 <span>Submit Report</span>
@@ -1288,11 +1368,20 @@ export function GroupChatPage() {
       {lightboxImageUrl && (
         <div
           onClick={() => setLightboxImageUrl(null)}
-          className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-4 cursor-pointer"
+          className="fixed inset-0 z-50 bg-black/90 flex items-center justify-center p-4 cursor-pointer pf-fade-enter"
         >
+          <button
+            type="button"
+            onClick={() => setLightboxImageUrl(null)}
+            aria-label="Close image preview"
+            className="absolute top-4 right-4 min-w-[44px] min-h-[44px] rounded-xl bg-white/10 hover:bg-white/20 text-white flex items-center justify-center cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
           <img
             src={lightboxImageUrl}
             alt="Full preview"
+            onClick={(e) => e.stopPropagation()}
             className="max-w-full max-h-[85vh] rounded-2xl object-contain"
           />
         </div>

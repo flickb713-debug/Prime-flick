@@ -7,6 +7,7 @@ import {
   resolveVerifiedGroqVisionModels,
   validateUploadedImagePayload,
 } from './ownerAiCommands.ts';
+import { getConfiguredSupabaseHostname } from './supabaseStorage.ts';
 import {
   locateOrRefineSquareAvatarWithPixels,
 } from './avatarCvLocator.ts';
@@ -87,10 +88,18 @@ export async function fetchValidatedStorageScreenshot(
     parsed.hostname === 'firebasestorage.googleapis.com' &&
     parsed.pathname.startsWith(`/v0/b/${ALLOWED_STORAGE_BUCKET}/o/`);
   const isDirectBucketHost = parsed.hostname === ALLOWED_STORAGE_BUCKET;
+  const supabaseHost = getConfiguredSupabaseHostname();
+  const isConfiguredSupabaseHost =
+    Boolean(supabaseHost) &&
+    parsed.hostname === supabaseHost &&
+    parsed.pathname.startsWith('/storage/v1/object/');
+  const isAnySupabaseStorageHost =
+    parsed.hostname.endsWith('.supabase.co') &&
+    parsed.pathname.startsWith('/storage/v1/object/public/');
 
-  if (!isFirebaseStorageApi && !isDirectBucketHost) {
+  if (!isFirebaseStorageApi && !isDirectBucketHost && !isConfiguredSupabaseHost && !isAnySupabaseStorageHost) {
     throw new ImageValidationError(
-      'Saved screenshot URL is not from the authorized PRIME FLICK Firebase Storage bucket.'
+      'Saved screenshot URL is not from an authorized PRIME FLICK Storage bucket.'
     );
   }
 
@@ -104,7 +113,7 @@ export async function fetchValidatedStorageScreenshot(
     });
     if (!resp.ok) {
       throw new ImageValidationError(
-        `Unable to download saved screenshot from Firebase Storage (HTTP ${resp.status}).`
+        `Unable to download saved screenshot from Storage (HTTP ${resp.status}).`
       );
     }
     const contentType = (resp.headers.get('content-type') || '').toLowerCase().split(';')[0].trim();

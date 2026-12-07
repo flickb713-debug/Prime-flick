@@ -340,22 +340,22 @@ export function GuildMemberOnboardingModal() {
 
   return (
     <div
-      className="fixed inset-0 z-[65] flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm"
+      className="fixed inset-0 z-[65] flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm pf-fade-enter"
       onClick={closeModal}
       role="dialog"
       aria-modal="true"
       aria-labelledby="onboarding-title"
     >
       <div
-        className="w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-2xl bg-[#111114] border border-zinc-800 p-5 sm:p-6 shadow-2xl text-white"
+        className="w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-2xl bg-[#121218] border border-white/[0.1] p-5 sm:p-6 shadow-2xl text-white pf-modal-enter"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between pb-4 border-b border-zinc-800">
+        <div className="flex items-center justify-between pb-4 border-b border-white/[0.08]">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-[#DC143C]/20 flex items-center justify-center text-[#DC143C]">
+            <div className="w-8 h-8 rounded-xl bg-[#DC143C]/15 border border-[#DC143C]/30 flex items-center justify-center text-[#DC143C]">
               <Sparkles className="w-4 h-4" />
             </div>
-            <h2 id="onboarding-title" className="text-base font-bold">
+            <h2 id="onboarding-title" className="text-base font-display font-bold tracking-tight">
               PRIME FLICK Profile Verification
             </h2>
           </div>

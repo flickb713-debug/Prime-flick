@@ -19,28 +19,28 @@ export function DiscordComingSoonModal() {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/65 backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm pf-fade-enter"
       onClick={closeDiscordModal}
       role="dialog"
       aria-modal="true"
       aria-labelledby="discord-coming-soon-title"
     >
       <div
-        className="w-full max-w-md rounded-2xl bg-white dark:bg-[#303030] border border-zinc-200 dark:border-[#3A3A3A] p-6 shadow-2xl transition-transform duration-150"
+        className="w-full max-w-md rounded-2xl bg-white dark:bg-[#121218] border border-zinc-200 dark:border-white/[0.1] p-6 shadow-2xl pf-modal-enter"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-4">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-zinc-100 dark:bg-[#212121] border border-zinc-200 dark:border-[#3A3A3A] flex items-center justify-center text-[#DC143C]">
+            <div className="w-10 h-10 rounded-xl bg-[#DC143C]/12 border border-[#DC143C]/30 flex items-center justify-center text-[#DC143C] shrink-0">
               <Bell className="w-5 h-5" />
             </div>
             <div>
-              <p className="text-xs font-medium tracking-[0.16em] uppercase text-[#DC143C]">
+              <p className="text-[11px] font-mono font-semibold tracking-[0.16em] uppercase text-[#DC143C]">
                 Community Update
               </p>
               <h2
                 id="discord-coming-soon-title"
-                className="text-xl font-bold text-zinc-900 dark:text-white mt-0.5"
+                className="text-xl font-display font-bold tracking-tight text-zinc-900 dark:text-white mt-0.5"
               >
                 COMING SOON
               </h2>
@@ -50,13 +50,13 @@ export function DiscordComingSoonModal() {
             type="button"
             onClick={closeDiscordModal}
             aria-label="Close notification"
-            className="min-w-[40px] min-h-[40px] rounded-lg flex items-center justify-center text-zinc-500 dark:text-[#A1A1AA] hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-[#3A3A3A]/50 transition-colors cursor-pointer"
+            className="min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/[0.06] transition-colors cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="mt-4 space-y-3 text-sm text-zinc-600 dark:text-[#A1A1AA] leading-relaxed">
+        <div className="mt-4 space-y-3 text-sm text-zinc-600 dark:text-zinc-300 leading-relaxed">
           <p>
             The official <strong className="text-zinc-900 dark:text-white">PRIME FLICK</strong>{' '}
             Discord server is not open yet. No invite link is published until moderation, guild
@@ -72,7 +72,7 @@ export function DiscordComingSoonModal() {
           <button
             type="button"
             onClick={closeDiscordModal}
-            className="min-h-[42px] px-4 py-2 rounded-xl border border-zinc-300 dark:border-[#3A3A3A] text-sm font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-[#212121] transition-colors cursor-pointer whitespace-nowrap"
+            className="min-h-[44px] px-4 py-2 rounded-xl bg-slate-100 dark:bg-white/[0.04] border border-zinc-200 dark:border-white/[0.08] text-sm font-medium text-zinc-700 dark:text-zinc-200 hover:bg-slate-200 dark:hover:bg-white/[0.08] transition-colors cursor-pointer whitespace-nowrap"
           >
             Close
           </button>
@@ -81,7 +81,7 @@ export function DiscordComingSoonModal() {
             target="_blank"
             rel="noopener noreferrer"
             onClick={closeDiscordModal}
-            className="min-h-[42px] px-4 py-2 rounded-xl bg-[#DC143C] hover:bg-[#b91032] text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+            className="min-h-[44px] px-4 py-2 rounded-xl bg-[#DC143C] hover:bg-[#b91032] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shadow-lg shadow-[#DC143C]/20"
           >
             <MessageSquare className="w-4 h-4" />
             <span>Join WhatsApp Instead</span>

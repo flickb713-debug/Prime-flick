@@ -15,7 +15,6 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
-import { getDownloadURL, ref as storageRef, uploadBytesResumable } from 'firebase/storage';
 import {
   app,
   auth,
@@ -23,7 +22,6 @@ import {
   firebaseConfig,
   handleFirestoreError,
   OperationType,
-  storage,
   testFirestoreConnection,
 } from './firebase';
 import {
@@ -46,8 +44,9 @@ import {
 } from './apiConfig';
 import { BUILT_IN_ROLE_DEFAULTS, EMPTY_PERMISSIONS } from './rbac';
 import {
-  checkStorageBucketAvailability,
-  diagnoseFirebaseStorageError,
+  checkStorageConnectionDetailed,
+  diagnoseStorageError,
+  uploadMediaToActiveStorage,
 } from './storageUtils';
 import type {
   ActivityLogEntry,
@@ -856,97 +855,6 @@ function inferProfileImageMime(file: File): string {
   return '';
 }
 
-function uploadBlobResumableWithTimeout(params: {
-  objectPath: string;
-  blob: Blob;
-  contentType: string;
-  timeoutMs: number;
-  bucketName: string;
-  onProgress?: (pct: number) => void;
-  signal?: AbortSignal;
-}): Promise<string> {
-  if (params.signal?.aborted) {
-    return Promise.reject(new Error('Upload cancelled before starting.'));
-  }
-
-  const fileRef = storageRef(storage, params.objectPath);
-
-  return new Promise<string>((resolve, reject) => {
-    const task = uploadBytesResumable(fileRef, params.blob, {
-      contentType: params.contentType,
-    });
-    let settled = false;
-
-    const cleanup = () => {
-      clearTimeout(timer);
-      if (params.signal) {
-        params.signal.removeEventListener('abort', handleAbort);
-      }
-    };
-
-    const handleAbort = () => {
-      if (settled) return;
-      settled = true;
-      try {
-        task.cancel();
-      } catch {
-        // ignore cancel error
-      }
-      cleanup();
-      reject(new Error('Upload cancelled by user.'));
-    };
-
-    if (params.signal) {
-      params.signal.addEventListener('abort', handleAbort, { once: true });
-    }
-
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      try {
-        task.cancel();
-      } catch {
-        // ignore cancel failure
-      }
-      cleanup();
-      reject(
-        new Error(
-          `Firebase Storage upload timed out after ${Math.round(params.timeoutMs / 1000)}s on bucket "${params.bucketName}".`
-        )
-      );
-    }, params.timeoutMs);
-
-    task.on(
-      'state_changed',
-      (snap) => {
-        if (params.onProgress && snap.totalBytes > 0) {
-          params.onProgress(Math.round((snap.bytesTransferred / snap.totalBytes) * 100));
-        }
-      },
-      (err) => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        reject(err);
-      },
-      async () => {
-        try {
-          const downloadUrl = await getDownloadURL(task.snapshot.ref);
-          if (settled) return;
-          settled = true;
-          cleanup();
-          resolve(downloadUrl);
-        } catch (err) {
-          if (settled) return;
-          settled = true;
-          cleanup();
-          reject(err);
-        }
-      }
-    );
-  });
-}
-
 export async function uploadImageAssetDetailed(
   dataUrl: string,
   folder: 'avatars' | 'site-assets' | 'verification-screenshots' | 'banners',
@@ -956,8 +864,7 @@ export async function uploadImageAssetDetailed(
   const user = auth.currentUser;
   const safeFallback = sanitizeSafeUrl(dataUrl);
   const requireStorage = Boolean(options?.requireStorage);
-  const timeoutMs = options?.timeoutMs ?? 20000;
-  const bucketName = firebaseConfig.storageBucket;
+  const timeoutMs = options?.timeoutMs ?? 25000;
 
   // Already a permanent remote HTTPS URL — no re-upload required
   if (safeFallback && safeFallback.startsWith('https://')) {
@@ -983,44 +890,31 @@ export async function uploadImageAssetDetailed(
 
   if (!user || !user.emailVerified) {
     return returnCompactFallbackOrThrow(
-      'Verified Google Sign-In is required to upload images to Firebase Storage.'
-    );
-  }
-  if (!storage) {
-    return returnCompactFallbackOrThrow(
-      'Firebase Storage is not initialized in this browser session.'
+      'Verified Google Sign-In is required to upload images to Supabase Storage.'
     );
   }
 
-  let bucketHealth: Awaited<ReturnType<typeof checkStorageBucketAvailability>> | null = null;
   try {
-    bucketHealth = await checkStorageBucketAvailability(bucketName);
-    if (!bucketHealth.available && bucketHealth.status === 'not_activated') {
-      return returnCompactFallbackOrThrow(
-        bucketHealth.reason ||
-          `Firebase Storage bucket "${bucketName}" is not provisioned in Firebase Console (HTTP 404).`
-      );
-    }
-
-    const cleanName = fileKey.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+    const cleanName = fileKey.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || 'asset';
     const { blob, ext, contentType } = dataUrlToUploadBlob(dataUrl);
-    const objectPath = `${folder}/${user.uid}/${cleanName}_${Date.now()}.${ext}`;
 
-    const url = await uploadBlobResumableWithTimeout({
-      objectPath,
-      blob,
-      contentType,
-      timeoutMs,
-      bucketName,
+    const uploaded = await uploadMediaToActiveStorage({
+      file: blob,
+      fileName: `${cleanName}.${ext}`,
+      mimeType: contentType,
+      folder,
+      contextId: cleanName,
       onProgress: options?.onProgress,
+      timeoutMs,
     });
-    const safeRemoteUrl = sanitizeSafeUrl(url);
+
+    const safeRemoteUrl = sanitizeSafeUrl(uploaded.url);
     if (!safeRemoteUrl || !safeRemoteUrl.startsWith('https://')) {
-      throw new Error('Firebase Storage returned an invalid download URL.');
+      throw new Error('Supabase Storage returned an invalid download URL.');
     }
     return { url: safeRemoteUrl, storageSynced: true, storageWarning: null };
   } catch (err) {
-    const diagnosed = diagnoseFirebaseStorageError(err, bucketName, bucketHealth);
+    const diagnosed = diagnoseStorageError(err);
     return returnCompactFallbackOrThrow(diagnosed);
   }
 }
@@ -1046,9 +940,6 @@ export async function uploadProfileMediaFile(params: {
   if (!user || !user.emailVerified) {
     throw new Error('Sign in with your verified Google account to upload profile media.');
   }
-  if (!storage) {
-    throw new Error('Firebase Storage is not initialized in this browser session.');
-  }
   if (params.signal?.aborted) {
     throw new Error('Upload cancelled by user.');
   }
@@ -1063,43 +954,28 @@ export async function uploadProfileMediaFile(params: {
     );
   }
 
-  const bucketName = firebaseConfig.storageBucket;
-  const bucketHealth = await checkStorageBucketAvailability(bucketName, true);
-  if (!bucketHealth.available && bucketHealth.status === 'not_activated') {
-    throw new Error(
-      bucketHealth.reason ||
-        `Firebase Storage bucket "${bucketName}" is not activated in Firebase Console (HTTP 404).`
-    );
-  }
-  if (bucketHealth.status === 'permission_error') {
-    throw new Error(
-      bucketHealth.reason ||
-        `Firebase Storage permission denied on "${bucketName}". Verify Google Sign-In and storage.rules.`
-    );
-  }
-
   const ext =
     normalizedMime === 'image/png' ? 'png' : normalizedMime === 'image/webp' ? 'webp' : 'jpg';
-  const cleanKey = params.fileKey.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48);
-  const objectPath = `${params.folder}/${user.uid}/${cleanKey}_${Date.now()}.${ext}`;
+  const cleanKey = params.fileKey.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48) || 'profile';
 
   try {
-    const url = await uploadBlobResumableWithTimeout({
-      objectPath,
-      blob: params.file,
-      contentType: normalizedMime,
-      timeoutMs: 30000,
-      bucketName,
+    const uploaded = await uploadMediaToActiveStorage({
+      file: params.file,
+      fileName: params.file.name || `${cleanKey}.${ext}`,
+      mimeType: normalizedMime,
+      folder: params.folder,
+      contextId: cleanKey,
       onProgress: params.onProgress,
       signal: params.signal,
+      timeoutMs: 30000,
     });
-    const safeRemoteUrl = sanitizeSafeUrl(url);
+    const safeRemoteUrl = sanitizeSafeUrl(uploaded.url);
     if (!safeRemoteUrl || !safeRemoteUrl.startsWith('https://')) {
-      throw new Error('Firebase Storage did not return a valid HTTPS URL.');
+      throw new Error('Supabase Storage did not return a valid HTTPS URL.');
     }
     return safeRemoteUrl;
   } catch (err) {
-    throw new Error(diagnoseFirebaseStorageError(err, bucketName, bucketHealth));
+    throw new Error(diagnoseStorageError(err));
   }
 }
 
@@ -1129,7 +1005,7 @@ export async function updateAccountProfileMedia(params: {
     existingFf?.bannerUrl ?? sanitizeSafeUrl(userData?.accountBannerUrl ?? null);
 
   if (params.logoFile) {
-    params.onStatus?.('Uploading Profile Logo to Firebase Storage...');
+    params.onStatus?.('Uploading Profile Logo to Supabase Storage...');
     nextAvatarUrl = await uploadProfileMediaFile({
       file: params.logoFile,
       folder: 'avatars',
@@ -1140,7 +1016,7 @@ export async function updateAccountProfileMedia(params: {
   }
 
   if (params.bannerFile) {
-    params.onStatus?.('Uploading Profile Banner to Firebase Storage...');
+    params.onStatus?.('Uploading Profile Banner to Supabase Storage...');
     nextBannerUrl = await uploadProfileMediaFile({
       file: params.bannerFile,
       folder: 'banners',
@@ -3365,45 +3241,45 @@ export async function runDashboardHealthChecksOwner(): Promise<HealthProbeItem[]
     });
   }
 
-  // 4. Firebase Storage Status (Strict honest live check — never fakes active status)
+  // 4. Supabase Storage Status (Strict honest live check via backend — never fakes active status)
   if (user) {
     try {
-      const bucketHealth = await checkStorageBucketAvailability(firebaseConfig.storageBucket, true);
-      if (bucketHealth.status === 'connected') {
+      const storageHealth = await checkStorageConnectionDetailed(true);
+      if (storageHealth.status === 'connected') {
         results.push({
-          id: 'firebase_storage',
-          label: 'Firebase Storage Status',
+          id: 'supabase_storage',
+          label: 'Supabase Storage Status',
           status: 'healthy',
-          detail: `Connected — bucket ${firebaseConfig.storageBucket} verified`,
+          detail: `Connected — bucket ${storageHealth.bucket} verified`,
           checkedAt,
         });
-      } else if (bucketHealth.status === 'not_activated') {
+      } else if (storageHealth.status === 'not_activated') {
         results.push({
-          id: 'firebase_storage',
-          label: 'Firebase Storage Status',
+          id: 'supabase_storage',
+          label: 'Supabase Storage Status',
           status: 'error',
           detail:
-            bucketHealth.reason ||
-            `Bucket ${firebaseConfig.storageBucket} is NOT ACTIVATED (HTTP 404). Enable Storage in Firebase Console -> Build -> Storage -> Get Started.`,
+            storageHealth.reason ||
+            `Supabase Storage bucket "${storageHealth.bucket}" is not configured or not activated on backend.`,
           checkedAt,
         });
       } else {
         results.push({
-          id: 'firebase_storage',
-          label: 'Firebase Storage Status',
+          id: 'supabase_storage',
+          label: 'Supabase Storage Status',
           status: 'warning',
           detail:
-            bucketHealth.reason ||
-            `Bucket ${firebaseConfig.storageBucket} returned ${bucketHealth.status}`,
+            storageHealth.reason ||
+            `Supabase Storage bucket ${storageHealth.bucket} returned ${storageHealth.status}`,
           checkedAt,
         });
       }
     } catch (err) {
       results.push({
-        id: 'firebase_storage',
-        label: 'Firebase Storage Status',
+        id: 'supabase_storage',
+        label: 'Supabase Storage Status',
         status: 'error',
-        detail: diagnoseFirebaseStorageError(err, firebaseConfig.storageBucket, null),
+        detail: diagnoseStorageError(err),
         checkedAt,
       });
     }

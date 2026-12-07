@@ -308,31 +308,33 @@ async function runTests() {
   const portBannerCheck = validateBannerBoxGeometry(portBanner, { width: 720, height: 1280 });
   assert.equal(portBannerCheck.valid, true, `Portrait manual banner invalid: ${portBannerCheck.reason}`);
 
-  console.log('7. Testing Firebase Storage diagnostics for storage/unknown & 404 bucket...');
+  console.log('7. Testing Storage diagnostics for storage/unknown & 404 bucket...');
   const diag404 = diagnoseFirebaseStorageError(
-    { code: 'storage/unknown', message: 'Firebase Storage: An unknown error occurred (storage/unknown).' },
-    'prime-flick-47b80.firebasestorage.app',
+    { code: 'storage/unknown', message: 'Supabase Storage bucket is not activated (HTTP 404).' },
+    'prime-flick-media',
     {
+      provider: 'supabase',
       checkedAt: Date.now(),
       available: false,
       status: 'not_activated',
-      bucket: 'prime-flick-47b80.firebasestorage.app',
+      bucket: 'prime-flick-media',
       statusCode: 404,
-      reason: 'Firebase Storage bucket "prime-flick-47b80.firebasestorage.app" is not provisioned (HTTP 404).',
+      reason: 'Supabase Storage bucket "prime-flick-media" is not provisioned (HTTP 404).',
     }
   );
   assert.ok(diag404.includes('not provisioned') || diag404.includes('404'), `Unexpected diagnostic: ${diag404}`);
 
   const diagUnauth = diagnoseFirebaseStorageError(
     { code: 'storage/unauthorized', message: 'Unauthorized' },
-    'prime-flick-47b80.firebasestorage.app',
+    'prime-flick-media',
     {
+      provider: 'supabase',
       checkedAt: Date.now(),
       available: false,
       status: 'permission_error',
-      bucket: 'prime-flick-47b80.firebasestorage.app',
+      bucket: 'prime-flick-media',
       statusCode: 403,
-      reason: 'Storage permission denied by rules.',
+      reason: 'Permission denied by storage authorization.',
     }
   );
   assert.ok(diagUnauth.includes('Permission denied') || diagUnauth.includes('rules'));
